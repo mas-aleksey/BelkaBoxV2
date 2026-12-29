@@ -90,9 +90,8 @@ def root(ws: str) -> Path:
 
 def upload(ws: str, name: str) -> tuple[Path, str]:
     """Куда класть вложение человека и путь к нему, как его видит агент: у всех агентов он один."""
-    d = root(ws) / "files" / "uploads"
-    d.mkdir(parents=True, exist_ok=True)
-    f = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{Path(name).name}"
+    f = inside(ws, root(ws) / "files" / "uploads" / f"{time.strftime('%Y%m%d-%H%M%S')}-{Path(name).name}")
+    f.parent.mkdir(parents=True, exist_ok=True)
     return f, f"/workspace/files/uploads/{f.name}"
 
 
@@ -104,8 +103,8 @@ MAX_TEXT = 100_000  # CLAUDE.md уходит в argv claude: одна строк
 
 
 def inside(ws: str, p: Path) -> Path:
-    """Путь из рабочей папки: её пишет главный агент, симлинк наружу дал бы оркестратору прочесть
-    или смонтировать чужое. ponytail: проверка до чтения, подмена в промежутке — не закрыта."""
+    """Путь из рабочей папки: её пишет главный агент, симлинк наружу дал бы оркестратору прочесть,
+    переписать или смонтировать чужое. ponytail: проверка до чтения, подмена в промежутке — не закрыта."""
     if not p.resolve().is_relative_to(root(ws).resolve()):
         raise ValueError(f"{p.relative_to(WS)}: ссылка за пределы воркспейса {ws}")
     return p

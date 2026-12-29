@@ -141,8 +141,8 @@ async def test():
 
     # Слишком длинное для карточки агенту возвращается ошибкой: человек одобряет то, что видит.
     token = gateway.issue("day", {"telegram": {}})
-    err, text = await box.tool(token, "propose_telegram", chat=5, text="x" * 2001)
-    assert err and "2000" in text
+    err, text = await box.tool(token, "propose_telegram", chat=5, text="x" * 3500)
+    assert err and "не помещается" in text
 
     # Соединение с базой оборвалось (рестарт Postgres) — новое, запрос не теряется.
     pid = (await actions.q("SELECT pg_backend_pid() AS p"))[0]["p"]

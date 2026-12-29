@@ -236,6 +236,8 @@ async def sending():
     async def turn(req):
         t = gateway.issue("a", PERMS)
         await refused(t, "propose_send", account="acme", **{**letter, "to": "boss@mycompany.com, x@evil.com"})
+        for long in ({"body": "я" * 3500}, {"subject": "я" * 2000}):  # человек одобряет то, что видит на карточке целиком
+            await refused(t, "propose_send", "не помещается", account="acme", **{**letter, **long})
         gateway.RUNS[req["env"]["MCP_TOKEN"]]["perms"] = PERMS
         for account in ("acme", "gmail", "forged"):
             await call(req["env"]["MCP_TOKEN"], "propose_send", account=account, **letter)

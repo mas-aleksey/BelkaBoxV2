@@ -42,6 +42,7 @@ REPLIES: dict = {}  # tool → fn(agent, payload): тексты, которые 
 STATUS = {"pending": "ждёт решения", "editing": "ждёт правку", "executing": "выполняется", "executed": "выполнено",
           "rejected": "отклонено", "answered": "уже ответил сам", "superseded": "заменено правкой", "failed": "ошибка",
           "failed_unknown": "прервано рестартом, проверь"}
+CARD = 3500  # знаков в карточке: у Telegram предел 4096, остальное — под итог
 TOLD = "\n\nРешения человека по действиям: "  # хвост сообщения агенту, панель его не показывает
 
 
@@ -69,8 +70,8 @@ async def init() -> list[dict]:
 
 async def propose(ctx: dict, tool: str, payload: dict, summary: str) -> dict:
     """Из инструмента Gateway: строка pending, id — в итог прогона, карточку постит flow."""
-    if len(payload.get("text") or "") > 2000:  # человек одобряет то, что видит: в карточку длиннее не влезет
-        raise ValueError("текст длиннее 2000 знаков")
+    if (n := len(full({"id": 10**9, "agent": ctx["agent"], "payload": payload, "summary": summary}))) > CARD:
+        raise ValueError(f"не помещается в карточку, а человек одобряет то, что видит: {n} знаков из {CARD}, сократи")
     if await answered({"agent": ctx["agent"], "tool": tool, "payload": payload}):
         return {"status": "answered", "note": "Человек уже ответил на это сам, карточки не будет. Не повторяй."}
     row = (await q("INSERT INTO pending_actions (agent, tool, payload, summary) VALUES (%s, %s, %s, %s) "
@@ -178,10 +179,14 @@ async def answer(t: dict, msg_id: int | None, text: str) -> str | None:
     return note if yes else None
 
 
-def card(row: dict) -> str:
+def full(row: dict) -> str:
     p = row["payload"]  # сообщение в чат — словами: повод и текст, который уйдёт; остальное — как есть
     body = f"{(p.get('why') or '')[:900]}\n\n{p['text']}".strip() if p.get("text") else json.dumps(p, ensure_ascii=False, indent=1)
-    return f"Действие #{row['id']} от {row['agent']}: {row['summary']}\n\n{body[:3000]}"
+    return f"Действие #{row['id']} от {row['agent']}: {row['summary']}\n\n{body}"
+
+
+def card(row: dict) -> str:
+    return full(row)[:CARD]  # длиннее — только после правки человека в панели
 
 
 # Заглушка для проверки цикла: исполнение — сообщение в ту же тему.

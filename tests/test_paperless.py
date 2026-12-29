@@ -1,6 +1,7 @@
 """Paperless через Gateway: агент ищет, читает и скачивает только документы своих папок."""
 
 import json
+import shutil
 
 import box
 from aiohttp import web
@@ -58,5 +59,12 @@ async def test():
             err, text = await tool(home, name, id=i)
             assert err and "PermissionDenied" in text, text
     assert (await call(token("*"), "read_document", id=30))["folder"] == ""
+
+    # Папку вложений подменили ссылкой в чужой воркспейс — туда ничего не пишется.
+    up, alien = agents.root("w") / "files/uploads", box.write("other/keep", "").parent
+    shutil.rmtree(up)
+    up.symlink_to(alien)
+    err, text = await tool(home, "get_document", id=10)
+    assert err and "за пределы воркспейса" in text and [f.name for f in alien.iterdir()] == ["keep"], text
 
 box.run(test)

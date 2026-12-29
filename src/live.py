@@ -74,6 +74,7 @@ class Chat:
         self.tasks: list[dict] = []  # фоновые задачи claude: task_id, task_type
         self.used = time.monotonic()
         self.opts: dict = {}
+        self.limits: dict = {}  # с какими запущен: настройки могут сломать посреди хода
         self.sig, self.proc, self.token, self.timer = "", None, "", None
         self.ready = asyncio.ensure_future(self._start())
 
@@ -89,7 +90,7 @@ class Chat:
 
         a = agents.load(self.agent)
         self.token = gateway.issue(self.agent, agents.perms_of(a))
-        self.sig = signature(a)
+        self.sig, self.limits = signature(a), a["limits"]
         a["model"] = await agents.latest(a["model"])
         p = agents.plan(a, agents.access(a["access"]), self.token)
         self.opts = {"model": a["model"], "effort": a["effort"]}
@@ -123,6 +124,7 @@ class Chat:
                         await self._event(json.loads(line))
         except Exception:
             log.exception("%s: поток процесса", self.agent)
+            await self.proc.kill()  # жив, но его больше никто не слушает
         await self._died()
 
     async def _event(self, e: dict) -> None:
@@ -161,7 +163,7 @@ class Chat:
         turn = self.turns.pop(0)
         if self.timer:
             self.timer.cancel()
-        r = {**agents.outcome(e, agents.load(self.agent)["limits"]), "session": self.session,
+        r = {**agents.outcome(e, self.limits), "session": self.session,
              "actions": gateway.take(self.token)}
         if turn.get("stopped"):
             r.update(status="ok", summary="остановлен", message="⏹ Ход остановлен.")
@@ -202,8 +204,7 @@ class Chat:
 
     def _arm(self) -> None:
         """Срок хода: дольше timeout_sec — процесс снимается."""
-        sec = agents.load(self.agent)["limits"]["timeout_sec"]
-        self.timer = asyncio.get_running_loop().call_later(sec, self.stop, True)
+        self.timer = asyncio.get_running_loop().call_later(self.limits["timeout_sec"], self.stop, True)
 
     async def _died(self) -> None:
         """Процесс кончился: штатно (stop) или упал — ходы без итога получают ошибку."""
@@ -233,7 +234,7 @@ def signature(a: dict) -> str:
     """Что задано процессу при запуске: поменялось — процесс разговора пересоздаётся с --resume."""
     mds = [agents.root(a["workspace"]) / "CLAUDE.md", a["state"] / "CLAUDE.md"]  # общие и свои инструкции главного
     return json.dumps([a["model"], a["effort"], a["limits"], a["permissions"], a["notes"], a["main"],
-                       *(f.read_text() if f.exists() else "" for f in mds)], sort_keys=True, default=str)
+                       *(agents.inside(a["workspace"], f).read_text() if f.exists() else "" for f in mds)], sort_keys=True, default=str)
 
 
 async def send(agent: str, text: str, tid: int | None = None, reply_to: int | None = None,

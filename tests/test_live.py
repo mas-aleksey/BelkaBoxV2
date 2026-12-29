@@ -212,6 +212,30 @@ async def broken(tid):
     g.set()
     write("w/workspace.yaml", MAIN % 60)
 
+    # Настройки сломали посреди хода — и он, и следующий в очереди доходят до ответа.
+    tid, g = await talk("новый"), gate("правлю настройки")
+    await send("правлю настройки", tid)
+    await asked("правлю настройки")
+    await send("следом", tid)
+    write("w/workspace.yaml", "main: {")
+    g.set()
+    await settled(tid)
+    assert await asked("следом")
+    write("w/workspace.yaml", MAIN % 60)
+
+    # Непонятное событие от claude — ошибка в разговоре, и сам процесс не остаётся работать без присмотра.
+    REPLY["мусор"] = [{"type": "stream_event"}]
+    t = await threads.get(await talk("мусор", tid, "error"))
+    assert "Ответ оборван" in t["error"] and tid not in pool(), t
+    await until(lambda: all(c.proc for c in live.POOL["w"]))
+    await running(len(live.POOL["w"]))
+
+    # CLAUDE.md — ссылка наружу: коробка чужой файл не читает.
+    md = agents.root("w") / "CLAUDE.md"
+    md.symlink_to(write("other/keys.env", "K=1\n"))
+    await api("POST", "/api/send", 500, json={"text": "привет", "agent": "w"})
+    md.unlink()
+
     # Контейнер не поднялся — ошибка вместо вечного ожидания; неудавшийся запасной новому разговору не достаётся.
     for c in list(live.POOL["w"]):
         c.stop()
