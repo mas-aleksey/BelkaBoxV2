@@ -16,7 +16,8 @@ os.environ |= {"POOL_RELAY": "https://pool.example:8445", "ACCESS_OTHER_URL": "h
 import agents  # noqa: E402
 
 W, T = WS / "w/workspace", WS / "t/workspace"
-write("w/workspace.yaml", "mail: [gmail]\n")
+write("w/workspace.yaml", "title: W\n")
+write("w/keys.env", "MAIL_GMAIL_USER=me@gmail.com\nMAIL_GMAIL_PASS=x\nMAIL_MAILRU_USER=\n")
 write("t/workspace.yaml", "main: {}\n")
 agent("w", "a")
 
@@ -53,7 +54,7 @@ def config():
     bad("trigger: {mail: [gmail]}", "trigger.mail", ws="t")
     bad("permissions: {mail: {accounts: [mailru]}}", "permissions.mail.accounts")
     bad("permissions: {notes: {read: [purchases/*]}}", "permissions.notes.read")
-    write("w/workspace.yaml", "mail: [gmail]\nnotes: {read: [purchases/*]}\ndefaults: {model: sonnet}\nicon: 7\n")
+    write("w/workspace.yaml", "notes: {read: [purchases/*]}\ndefaults: {model: sonnet}\nicon: 7\n")
     bad('permissions: {notes: {read: ["*"]}}', "permissions.notes.read")
     bad('permissions: {notes: {read: ["purchases/../*"]}}', "notes.read")
     d = agent("w", "q", "trigger: {mail: [gmail]}\npermissions: {notes: {read: [purchases/*]}}")
@@ -69,7 +70,7 @@ def config():
     fails("мост incusbr-p9 уже у x", agents.load, "a")
     shutil.rmtree(WS / "x")
     # Правка файла видна сразу, кривой воркспейс и агент не мешают остальным.
-    write("w/workspace.yaml", "title: два\nmail: [gmail]")
+    write("w/workspace.yaml", "title: два")
     assert agents.workspace("w")["title"] == "два"
     agent("w", "broken", "limits: 1")
     write("half/workspace.yaml", "main: {")

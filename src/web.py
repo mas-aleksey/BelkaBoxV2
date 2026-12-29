@@ -357,7 +357,7 @@ async def write_file(req: web.Request) -> web.Response:
                     return web.json_response({"note": f"{f.name} не принят: {e}"}, status=400)
             import flows
 
-            flows.schedule_all()
+            await flows.reload()
     elif op in ("new", "mkdir"):
         if f.exists() or not f.parent.is_dir():
             return web.json_response({"note": "уже есть" if f.exists() else "нет папки"}, status=409)

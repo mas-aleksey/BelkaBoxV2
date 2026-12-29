@@ -1,19 +1,18 @@
 """Paperless через Gateway: агент ищет, читает и скачивает только документы своих папок."""
 
 import json
-import os
 
 import box
 from aiohttp import web
 from box import tool
 
-os.environ["PAPERLESS_A_KEY"] = "pk"
-import agents  # noqa: E402
-import gateway  # noqa: E402
-from adapters import paperless  # noqa: E402, F401
+import agents
+import gateway
+from adapters import paperless  # noqa: F401
 
 box.agent("w", "a")
 box.write("w/workspace.yaml", "title: W\n")
+box.write("w/keys.env", "PAPERLESS_A_KEY=pk\n")
 FOLDERS = {1: "Дом/Аренда", 2: "Работа/ИП", 3: "Здоровье"}
 DOCS = {i: {"id": i, "title": f"d{i}", "created": "2026-01-02", "storage_path": p, "original_file_name": f"../{i}.pdf",
             "content": "текст"} for i, p in ((10, 1), (20, 2), (30, None))}

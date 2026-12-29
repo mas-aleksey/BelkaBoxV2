@@ -45,11 +45,10 @@ async def main() -> None:
     # launch внутри запущенного loop: workflow идут в нём же, рядом с ботом и панелью.
     DBOS.launch()
     await flows.init()
-    flows.schedule_all()
+    await gateway.start()  # до reload: он уже запускает прогоны
+    await flows.reload()
     flows.WATCHERS.append(asyncio.create_task(flows.rescan()))  # ссылка — чтобы сборщик мусора не снял
     flows.WATCHERS.append(asyncio.create_task(flows.bases()))
-    await flows.watch_all()
-    await gateway.start()
     flows.WATCHERS.append(asyncio.create_task(browser.sweeper()))
     flows.WATCHERS.append(asyncio.create_task(actions.sweeper()))
     if port := os.environ.get("WEB_PORT"):

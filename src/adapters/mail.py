@@ -1,6 +1,6 @@
 """Почта агентов через Gateway: IMAP/SMTP прямо из коробки, пароли — только здесь.
 
-Ящики — `MAIL_<ИМЯ>_USER/_PASS` в .env, хосты `imap.<домен>:993` и `smtp.<домен>:587`,
+Ящики — `MAIL_<ИМЯ>_USER/_PASS` в keys.env воркспейса, хосты `imap.<домен>:993` и `smtp.<домен>:587`,
 другие — `MAIL_<ИМЯ>_IMAP/_SMTP`. Новое ищется по UID, а не по UNSEEN: флаг прочитанности
 общий с клиентом человека, поэтому и тело берётся `BODY.PEEK`. Курсор (`uidvalidity`,
 `next_uid`) хранит агент у себя в `/state`.
@@ -12,7 +12,6 @@ import contextlib
 import html
 import imaplib
 import logging
-import os
 import re
 import smtplib
 import ssl
@@ -21,8 +20,10 @@ from collections import defaultdict
 from email import message_from_bytes, policy
 from email.message import EmailMessage
 from email.utils import getaddresses
+from typing import NamedTuple
 
 import actions
+import agents
 import gateway
 from gateway import Denied, require
 
@@ -32,21 +33,22 @@ TIMEOUT = 15  # подвисший сервер не должен держать
 LIMIT = 20
 
 
-def boxes(env=os.environ) -> dict:
-    out = {}
-    for k, v in env.items():
-        if k.startswith("MAIL_") and k.count("_") == 2 and v:
-            _, name, key = k.split("_")
-            out.setdefault(name.lower(), {})[key.lower()] = v.strip()
-    for a in out.values():
-        dom = a["user"].split("@")[1]
-        a.setdefault("imap", f"imap.{dom}")
-        a.setdefault("smtp", f"smtp.{dom}")
-        a["pass"] = "".join(a["pass"].split())  # пароль Google копируется с пробелами
-    return out
+class Box(NamedTuple):
+    """Ящик целиком: сменили пароль — это другой ящик, со своим соединением и опросом."""
+    user: str
+    password: str
+    imap: str
+    smtp: str
 
 
-BOXES = boxes()
+def mine(agent: str, account: str) -> Box:
+    """Ящик воркспейса агента."""
+    k, p = agents.keys(agents.index()[agent]), f"MAIL_{account.upper()}_"
+    if not (user := k.get(p + "USER")):
+        raise ValueError(f"ящика {account!r} нет в keys.env воркспейса")
+    dom = user.rpartition("@")[2]
+    return Box(user, "".join(k.get(p + "PASS", "").split()),  # пароль Google копируется с пробелами
+               k.get(p + "IMAP") or f"imap.{dom}", k.get(p + "SMTP") or f"smtp.{dom}")
 
 
 def utf7(name: str) -> str:
@@ -67,30 +69,29 @@ def quoted(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def connect(account: str) -> imaplib.IMAP4_SSL:
-    a = BOXES[account]
-    m = imaplib.IMAP4_SSL(a["imap"], ssl_context=TLS, timeout=TIMEOUT)
-    m.login(a["user"], a["pass"])
+def connect(box: Box) -> imaplib.IMAP4_SSL:
+    m = imaplib.IMAP4_SSL(box.imap, ssl_context=TLS, timeout=TIMEOUT)
+    m.login(box.user, box.password)
     return m
 
 
-CONNS: dict[str, imaplib.IMAP4_SSL] = {}
-LOCKS: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+CONNS: dict[Box, imaplib.IMAP4_SSL] = {}
+LOCKS: defaultdict[Box, threading.Lock] = defaultdict(threading.Lock)
 
 
-def imap(account: str, fn, retry: bool = True):
+def imap(box: Box, fn, retry: bool = True):
     """fn(m) в общем залогиненном соединении ящика: опрос, preflight и агенты — по очереди в одном.
     Обрыв (сервер закрыл простаивающее, таймаут) — новое соединение и один повтор; retry=False —
     для записи, чтобы не задвоить. ponytail: один ящик — одна очередь, пул — если станет тесно."""
-    with LOCKS[account]:
+    with LOCKS[box]:
         for attempt in (0, 1):
-            m = CONNS.get(account)
+            m = CONNS.get(box)
             try:
                 if m is None:
-                    m = CONNS[account] = connect(account)
+                    m = CONNS[box] = connect(box)
                 return fn(m)
             except (imaplib.IMAP4.abort, OSError):
-                CONNS.pop(account, None)
+                CONNS.pop(box, None)
                 with contextlib.suppress(Exception):
                     m and m.shutdown()  # сокет без LOGOUT: сервер может быть недоступен
                 if attempt or not retry:
@@ -149,7 +150,7 @@ def poll(m) -> dict:
     return {f: uidnext(m, f) for f in watched(folders(m))}
 
 
-async def watch(account: str, wake, every: int = 30) -> None:
+async def watch(box: Box, wake, every: int = 30) -> None:
     """Пробуждение по новому письму: раз в `every` с LIST и UIDNEXT папок watched() в общем
     соединении ящика (imap). Обрыв — новое соединение там же; письма, пришедшие за обрыв,
     видны по росту UIDNEXT после него. Новая папка будит со второго опроса: первый только
@@ -157,18 +158,18 @@ async def watch(account: str, wake, every: int = 30) -> None:
     last = {}
     while True:
         try:
-            now = await asyncio.to_thread(imap, account, poll)
+            now = await asyncio.to_thread(imap, box, poll)
             grew = any(f in last and n > last[f] for f, n in now.items())
             last = now
             if grew:
                 await wake()
         except Exception as e:
-            log.warning("%s: опрос почты — %s", account, e)
+            log.warning("%s: опрос почты — %s", box.user, e)
         await asyncio.sleep(every)
 
 
-def _list(account: str, folder: str, uidvalidity: int | None, since_uid: int) -> dict:
-    return imap(account, lambda m: _list_in(m, folder, uidvalidity, since_uid))
+def _list(box: Box, folder: str, uidvalidity: int | None, since_uid: int) -> dict:
+    return imap(box, lambda m: _list_in(m, folder, uidvalidity, since_uid))
 
 
 def _list_in(m, folder: str, uidvalidity: int | None, since_uid: int) -> dict:
@@ -205,8 +206,8 @@ def text(msg) -> str:
     return t.strip()
 
 
-def _read(account: str, folder: str, uidvalidity: int, uid: int) -> dict:
-    return imap(account, lambda m: _read_in(m, folder, uidvalidity, uid))
+def _read(box: Box, folder: str, uidvalidity: int, uid: int) -> dict:
+    return imap(box, lambda m: _read_in(m, folder, uidvalidity, uid))
 
 
 def _read_in(m, folder: str, uidvalidity: int, uid: int) -> dict:
@@ -223,22 +224,20 @@ def _read_in(m, folder: str, uidvalidity: int, uid: int) -> dict:
             "attachments": [p.get_filename() for p in msg.iter_attachments() if p.get_filename()]}
 
 
-def mailbox(ctx: dict, args: dict) -> tuple[str, str]:
+def mailbox(ctx: dict, args: dict) -> tuple[Box, str]:
     account, folder = str(args.get("account", "")), str(args.get("folder") or "INBOX")
     require(ctx, "mail", "accounts", account)
     require(ctx, "mail", "read_folders", folder)
-    if account not in BOXES:
-        raise ValueError(f"ящика {account!r} нет в .env коробки")
-    return account, folder
+    return mine(ctx["agent"], account), folder
 
 
 FOLDER = {"account": {"type": "string"}, "folder": {"type": "string", "default": "INBOX"},
           "uidvalidity": {"type": "integer"}}
 
 
-def _folders(account: str) -> dict:
-    fs = imap(account, folders)
-    return {"user": BOXES[account]["user"], "folders": fs, "read": watched(fs)}
+def _folders(box: Box) -> dict:
+    fs = imap(box, folders)
+    return {"user": box.user, "folders": fs, "read": watched(fs)}
 
 
 @gateway.tool("mail", "Папки ящика с флагами IMAP, адрес ящика и read — папки для разбора новых писем.",
@@ -246,24 +245,22 @@ def _folders(account: str) -> dict:
 async def list_folders(ctx: dict, args: dict) -> dict:
     account = str(args.get("account", ""))
     require(ctx, "mail", "accounts", account)
-    if account not in BOXES:
-        raise ValueError(f"ящика {account!r} нет в .env коробки")
-    return await asyncio.to_thread(_folders, account)
+    return await asyncio.to_thread(_folders, mine(ctx["agent"], account))
 
 
 @gateway.tool("mail", "Новые письма папки после курсора: заголовки, до 20 за раз. Без курсора или при "
               "смене uidvalidity — reset и курсор на конец папки. Сохрани uidvalidity и next_uid в /state.",
               {**FOLDER, "since_uid": {"type": "integer", "default": 0}})
 async def list_messages(ctx: dict, args: dict) -> dict:
-    account, folder = mailbox(ctx, args)
-    return await asyncio.to_thread(_list, account, folder, args.get("uidvalidity"), int(args.get("since_uid") or 0))
+    box, folder = mailbox(ctx, args)
+    return await asyncio.to_thread(_list, box, folder, args.get("uidvalidity"), int(args.get("since_uid") or 0))
 
 
 @gateway.tool("mail", "Письмо целиком: заголовки, текст, имена вложений. Прочитанным не помечается.",
               {**FOLDER, "uid": {"type": "integer"}})
 async def read_message(ctx: dict, args: dict) -> dict:
-    account, folder = mailbox(ctx, args)
-    return await asyncio.to_thread(_read, account, folder, int(args["uidvalidity"]), int(args["uid"]))
+    box, folder = mailbox(ctx, args)
+    return await asyncio.to_thread(_read, box, folder, int(args["uidvalidity"]), int(args["uid"]))
 
 
 @gateway.tool("mail", "Предложить письмо. Уйдёт только после «Одобрить» человека в теме.",
@@ -282,20 +279,19 @@ async def propose_send(ctx: dict, args: dict) -> dict:
     return await actions.propose(ctx, "send_mail", p, f"письмо с {account} → {p['to']}: {p['subject']}")
 
 
-def _send(p: dict) -> None:
-    a = BOXES[p["account"]]
+def _send(box: Box, p: dict) -> None:
     msg = EmailMessage()
-    msg["From"], msg["To"], msg["Subject"] = a["user"], p["to"], p["subject"]
+    msg["From"], msg["To"], msg["Subject"] = box.user, p["to"], p["subject"]
     if p["cc"]:
         msg["Cc"] = p["cc"]
     if p["in_reply_to"]:
         msg["In-Reply-To"] = msg["References"] = p["in_reply_to"]
     msg.set_content(p["body"])
-    with smtplib.SMTP(a["smtp"], 587, timeout=TIMEOUT) as s:
+    with smtplib.SMTP(box.smtp, 587, timeout=TIMEOUT) as s:
         s.starttls(context=TLS)
-        s.login(a["user"], a["pass"])
+        s.login(box.user, box.password)
         s.send_message(msg)
-    if "gmail" in a["smtp"]:  # gmail кладёт копию в «Отправленные» сам
+    if "gmail" in box.smtp:  # gmail кладёт копию в «Отправленные» сам
         return
     # ponytail: копия в папку с флагом \Sent; без него — только лог
     try:  # письмо уже ушло: сбой копии не должен выглядеть как неотправка и звать повтор
@@ -305,13 +301,13 @@ def _send(p: dict) -> None:
             if sent:
                 m.append(quoted(sent), "(\\Seen)", None, msg.as_bytes())
             else:
-                log.warning("%s: нет папки \\Sent, копия не сохранена", p["account"])
-        imap(p["account"], copy, retry=False)  # повтор APPEND задвоил бы копию
+                log.warning("%s: нет папки \\Sent, копия не сохранена", box.user)
+        imap(box, copy, retry=False)  # повтор APPEND задвоил бы копию
     except Exception as e:
-        log.warning("%s: письмо отправлено, копия в «Отправленные» не сохранена: %s", p["account"], e)
+        log.warning("%s: письмо отправлено, копия в «Отправленные» не сохранена: %s", box.user, e)
 
 
 async def _send_exec(row: dict) -> None:
-    await asyncio.to_thread(_send, row["payload"])
+    await asyncio.to_thread(_send, mine(row["agent"], row["payload"]["account"]), row["payload"])
 
 actions.EXECUTORS["send_mail"] = _send_exec

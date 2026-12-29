@@ -2,15 +2,18 @@
 
 import asyncio
 import json
-import os
 
 import box
 from aiohttp import web
 
-os.environ |= {"TELEGRAM_DAY_KEY": "tk", "PACHCA_DAY_KEY": "pk", "MAIL_ACME_USER": "me@acme.dev", "MAIL_ACME_PASS": "x"}
-import actions  # noqa: E402
-import gateway  # noqa: E402
-from adapters import calendar, pachca, telegram  # noqa: E402, F401
+import actions
+import gateway
+from adapters import calendar, pachca, telegram  # noqa: F401
+
+box.agent("w", "day")
+box.agent("w", "shop-dev")
+box.write("w/workspace.yaml", "title: W\n")
+box.write("w/keys.env", "TELEGRAM_DAY_KEY=tk\nPACHCA_DAY_KEY=pk\nMAIL_ACME_USER=me@acme.dev\nMAIL_ACME_PASS=x\n")
 
 SENT = []  # что ушло в чаты: (путь, тело)
 TG = {}  # чат → сообщения

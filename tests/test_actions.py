@@ -7,12 +7,13 @@ import box
 from aiohttp import web
 from box import CALLS, OWNER, press, said, tell, until
 
-os.environ |= {"TG_CHAT_ID": "0", "TELEGRAM_DAY_KEY": "tk", "TELEGRAM_HOME_KEY": "tk"}
+os.environ["TG_CHAT_ID"] = "0"
 import actions  # noqa: E402
 import gateway  # noqa: E402
 
 ASKED, SENT, CHAT, PROPOSE = [], [], [{"id": 1, "chat": "Иван", "out": False}], []
 box.write("home/workspace.yaml", "admin: true\nmain: {permissions: {telegram: {}}}\n")
+box.write("home/keys.env", "TELEGRAM_DAY_KEY=tk\nTELEGRAM_HOME_KEY=tk\n")
 box.agent("home", "day", "permissions: {telegram: {}}")
 
 

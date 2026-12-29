@@ -2,6 +2,7 @@
 
     workspace.yaml           # права воркспейса и настройки главного, см. workspace(); правят человек
                              # и ассистент. Лежит рядом с workspace/: агентам не видно
+    keys.env                 # ключи почты и сервисов: ими пользуется коробка, агентам не видно, см. keys()
     workspace/               # главный агент — сам воркспейс: это его /workspace и cwd, на запись целиком.
                              # Права — ACL для хостового uid 1000 и root контейнера (1000000)
       .env                   # секреты: в окружение всем агентам воркспейса, staff/agents/<имя>/.env — поверх
@@ -184,6 +185,12 @@ def create(title: str, icon: str) -> str:
     return ws
 
 
+def keys(ws: str) -> dict[str, str]:
+    """Ключи воркспейса, keys.env: `MAIL_<ЯЩИК>_USER` и `_PASS` — см. adapters/mail.py, `<СЕРВИС>_<АГЕНТ>_KEY` —
+    gateway.key(). Ящики отсюда — потолок trigger.mail, permissions.mail.accounts и calendar агентов."""
+    return dotenv(WS / ws / "keys.env")
+
+
 def workspace(ws: str) -> dict:
     """`workspace.yaml` — что агентам воркспейса можно; ключи модели — в .env оркестратора:
 
@@ -196,7 +203,6 @@ def workspace(ws: str) -> dict:
                                       # коробки — он resident: работает рядом с оркестратором, без границ, см. RESIDENT
         access: work                  # доступ к модели ACCESS_WORK_* из .env коробки, см. access();
                                       # нет — доступ коробки ANTHROPIC_* и CLAUDE_CODE_OAUTH_TOKEN
-        mail: [gmail, mailru]         # ящики: trigger.mail, permissions.mail.accounts и calendar агентов — из них
         notes: {read: ["*"], write: ["*"]}  # потолок permissions.notes агентов; нет — personal/ закрыт
         telegram: {chat_id: -100…}    # своя группа с темами; нет — общая TG_CHAT_ID
         defaults: {model: sonnet, effort: low, limits: {max_turns: 30}}  # под agent.yaml
@@ -206,15 +212,16 @@ def workspace(ws: str) -> dict:
     notes_ = cfg.get("notes") or {}
     title = str(cfg.get("title") or ws)
     w = {"id": ws, "title": title, "icon": str(cfg.get("icon") or title[0].upper()), "access": cfg.get("access"),
-         "mail": cfg.get("mail") or [], "notes": {k: notes_.get(k) or [] for k in ("read", "write")},
+         "mail": sorted(k[5:-5].lower() for k, v in keys(ws).items() if v and re.fullmatch("MAIL_.+_USER", k)),
+         "notes": {k: notes_.get(k) or [] for k in ("read", "write")},
          "chat": (cfg.get("telegram") or {}).get("chat_id"), "defaults": cfg.get("defaults") or {},
          "main": (cfg["main"] or {}) if "main" in cfg else None, "admin": cfg.get("admin", False), "dir": root(ws),
          "network": cfg.get("network")}
-    if not (isinstance(w["mail"], list) and isinstance(notes_, dict) and isinstance(w["defaults"], dict)
+    if not (isinstance(notes_, dict) and isinstance(w["defaults"], dict)
             and all(isinstance(v, list) for v in w["notes"].values()) and isinstance(w["chat"], int | None)
             and isinstance(w["main"], dict | None) and isinstance(w["admin"], bool) and isinstance(w["network"], str | None)
             and (w["access"] is None or isinstance(w["access"], str) and NAME.fullmatch(w["access"]))):
-        raise ValueError(f"{ws}/workspace.yaml: mail — список, notes — {{read, write}} списков, defaults — "
+        raise ValueError(f"{ws}/workspace.yaml: notes — {{read, write}} списков, defaults — "
                          "словарь, telegram.chat_id — число, main — поля agent.yaml, admin — true или false, network — имя моста, "
                          "access — имя из строчных латинских букв, цифр и -")
     if w["network"]:  # свой мост — граница воркспейса: второй воркспейс на нём видел бы агентов и VPN первого

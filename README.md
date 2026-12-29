@@ -30,7 +30,17 @@ docker compose up -d      # панель — http://localhost:9320
 
 ## По желанию
 
-- Telegram, голосовые, почта, Paperless — переменные в `.env.example`.
+- Telegram, голосовые, Paperless — переменные в `.env.example`.
+- Почта и ключи сервисов — у каждого воркспейса свои: `workspaces/<воркспейс>/keys.env` в `HOST_DATA_ROOT`, рядом с
+  `workspace.yaml`. Агентам файл не виден, правка подхватывается за минуту. Пароль почты — пароль приложения.
+  Хосты — `imap.<домен>` и `smtp.<домен>`, другие — `MAIL_<ЯЩИК>_IMAP` и `MAIL_<ЯЩИК>_SMTP`:
+
+  ```
+  MAIL_GMAIL_USER=me@gmail.com
+  MAIL_GMAIL_PASS=…
+  PAPERLESS_<АГЕНТ>_KEY=…
+  ```
+
 - Браузер агентам: `docker compose exec incus ./browser/build.sh`, затем `permissions.browser` в настройках агента.
 - Ассистенту — доступ к самой машине: свой образ `FROM` этой коробки с `claude` и нужными программами, а в `my.yml` —
   `docker.sock` и папки сервису `orchestrator`. Тогда главный воркспейса с `admin: true` работает в контейнере панели.

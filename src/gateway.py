@@ -10,7 +10,6 @@ import asyncio
 import fnmatch
 import json
 import logging
-import os
 import re
 import secrets
 
@@ -59,11 +58,13 @@ def require(ctx: dict, section: str, key: str, value: str) -> None:
 
 
 def key(agent: str, service: str) -> str:
-    """Ключ агента к внешнему сервису — `<СЕРВИС>_<АГЕНТ>_KEY` в .env коробки. Нет ключа — нет доступа."""
+    """Ключ агента к внешнему сервису — `<СЕРВИС>_<АГЕНТ>_KEY` в keys.env его воркспейса. Нет ключа — нет доступа."""
+    import agents  # agents импортирует gateway
+
     name = f"{service}_{agent}_KEY".upper().replace("-", "_")
-    if not os.environ.get(name):
-        raise Denied(f"PermissionDenied: в .env коробки нет {name}")
-    return os.environ[name]
+    if not (value := agents.keys(agents.index()[agent]).get(name)):
+        raise Denied(f"PermissionDenied: в keys.env воркспейса нет {name}")
+    return value
 
 
 def tool(section: str | None, description: str, props: dict | None = None):

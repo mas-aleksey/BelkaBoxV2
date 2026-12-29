@@ -213,7 +213,7 @@ async def editing():
     assert f.read_text() == was
     f, ws = WS / "w/workspace.yaml", "workspaces/w/file"
     was = f.read_text()
-    for text, why in (("mail: x\n", "mail"), ("main: {limits: {x: 0}}\n", "limits")):
+    for text, why in (("defaults: x\n", "defaults"), ("main: {limits: {x: 0}}\n", "limits")):
         v = (await head("workspace.yaml", ws))["X-Version"]
         assert why in (await op(400, ws, op="save", path="workspace.yaml", text=text, version=v))["note"]
         assert f.read_text() == was
@@ -251,10 +251,10 @@ async def workspaces():
     f = WS / "w/workspace.yaml"
     was = f.read_text()
     assert await api("GET", "/api/workspaces/w") == {"title": "W", "icon": "W", "mail": [], "chat": box.GROUP, "browser": False}
-    f.write_text("mail: x\n")
-    assert "mail" in (await api("GET", "/api/workspaces/w"))["error"]
+    f.write_text("defaults: x\n")
+    assert "defaults" in (await api("GET", "/api/workspaces/w"))["error"]
     tab = Tab()
-    await until(lambda: tab.list and "mail" in tab.list["workspaces"]["w"]["error"])
+    await until(lambda: tab.list and "defaults" in tab.list["workspaces"]["w"]["error"])
     f.write_text(was)
 
 

@@ -210,17 +210,27 @@ async def deliver(tid: int | None, name: str, r: dict, reply_to: int | None, qui
     return tid
 
 
-WATCHERS = []  # ссылки на задачи: без них сборщик мусора снимет опрос
+WATCHERS = []  # ссылки на задачи: без них сборщик мусора их снимет
+MAIL: dict[tuple[str, mail.Box], asyncio.Task] = {}  # опрос ящиков: агент и ящик → задача
+
+
+async def reload() -> None:
+    """Настройки агентов и ключи с диска — в расписания и опрос почты: на старте и после правки."""
+    schedule_all()
+    await watch_all()
 
 
 async def watch_all() -> None:
-    """trigger.mail: опрос ящиков и разовый прогон на старте — письма, пришедшие, пока
-    коробка лежала. Нового нет — прогон кончится на preflight, без модели."""
-    for n, c in agents.configs().items():
-        for acc in c["mail"]:
-            WATCHERS.append(asyncio.create_task(mail.watch(acc, lambda n=n: wake(n))))
-        if c["mail"]:
-            await wake(n)
+    """trigger.mail: опрос ящиков и прогон при подключении ящика, в том числе на старте — письма, пришедшие,
+    пока коробка лежала. Нового нет — прогон кончится на preflight, без модели."""
+    want = {(n, mail.mine(n, acc)) for n, c in agents.configs().items() for acc in c["mail"]}
+    for k in MAIL.keys() - want:
+        MAIL.pop(k).cancel()
+    new = want - MAIL.keys()
+    for n, box in new:
+        MAIL[n, box] = asyncio.create_task(mail.watch(box, lambda n=n: wake(n)))
+    for n in {n for n, _ in new}:
+        await wake(n)
 
 
 async def wake(name: str) -> None:
@@ -271,23 +281,24 @@ async def purge_work() -> str:
     return text
 
 
-async def rescan() -> None:
-    """Главный агент правит agent.yaml и workspace.yaml прямо на диске: раз в минуту, если поменялись,
-    расписания перечитываются. Кривой агент выпадет из configs() с ошибкой в логе и в панели."""
+async def rescan(every: int = 60) -> None:
+    """Главный агент правит agent.yaml, а человек — workspace.yaml и keys.env прямо на диске: раз в минуту,
+    если поменялись, перечитываются. Кривой агент выпадет из configs() с ошибкой в логе и в панели."""
     seen = None
     while True:
         try:
-            sig = sorted((str(f), f.stat().st_mtime) for g in ("*/workspace.yaml", "*/workspace/staff/agents/*/agent.yaml")
+            sig = sorted((str(f), f.stat().st_mtime)
+                         for g in ("*/workspace.yaml", "*/keys.env", "*/workspace/staff/agents/*/agent.yaml")
                          for f in agents.WS.glob(g))
         except FileNotFoundError:  # файл удалили между glob и stat — посмотрим через минуту
             sig = seen
         if seen is not None and sig != seen:
             try:
-                schedule_all()
+                await reload()
             except Exception:
                 log.exception("перечитывание агентов")
         seen = sig
-        await asyncio.sleep(60)
+        await asyncio.sleep(every)
 
 
 async def bases() -> None:

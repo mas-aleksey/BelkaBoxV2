@@ -3,24 +3,33 @@
 import asyncio
 import base64
 import json
-import os
 import re
 
 import box
 from box import CALLS, agent, api, idle, said, tool, until
 
-os.environ |= {"MAIL_GMAIL_USER": "me@gmail.com", "MAIL_GMAIL_PASS": "ab cd", "MAIL_ACME_USER": "me@acme.dev",
-               "MAIL_ACME_PASS": "x", "MAIL_ACME_IMAP": "mail.acme.dev", "MAIL_FORGED_USER": "me@forged.dev", "MAIL_FORGED_PASS": "x"}
-import actions  # noqa: E402
-import gateway  # noqa: E402
-from adapters import mail  # noqa: E402
+import actions
+import flows
+import gateway
+from adapters import mail
 
 with open("/etc/hosts", "a") as f:
     f.write("127.0.0.1 imap.forged.dev smtp.forged.dev\n")  # этих имён в сертификате нет: сервер подменили
+flows.rescan.__defaults__ = (0.2,)  # и настройки на диске — чаще, чем раз в минуту
 mail.watch.__defaults__ = (0.2,)  # опрос ящика — чаще, чем раз в 30 с
 PERMS = {"mail": {"accounts": ["gmail", "acme", "forged"], "read_folders": ["INBOX", "Входящие/*"], "send_to": ["*@mycompany.com"]}}
 agent("w", "a", "trigger: {mail: [gmail]}\n")
-box.write("w/workspace.yaml", "mail: [gmail, acme]\n")
+box.write("w/workspace.yaml", "title: W\n")
+KEYS = box.write("w/keys.env", """MAIL_GMAIL_USER=me@gmail.com
+MAIL_GMAIL_PASS=ab cd
+MAIL_ACME_USER=me@acme.dev
+MAIL_ACME_PASS=x
+MAIL_ACME_IMAP=mail.acme.dev
+MAIL_FORGED_USER=me@forged.dev
+MAIL_FORGED_PASS=x
+""")
+agent("x", "alien")
+box.write("x/workspace.yaml", "title: X\n")
 
 KOI = "=?koi8-r?B?" + base64.b64encode("Счёт за декабрь".encode("koi8-r")).decode() + "?="
 MSG = (f"From: =?windows-1251?Q?=C8=E2=E0=ED?= <a@x.ru>\r\nSubject: {KOI}\r\n"
@@ -159,6 +168,8 @@ async def reading(t):
     await refused(gateway.issue("a", {"mail": {"accounts": ["gmail"], "read_folders": ["*"]}}), "list_messages", account="acme")
     await refused(t, "list_messages", account="gmail", folder="paperless")
     await refused(wide, "read_message", account="gmail", folder="[Gmail]/Корзина", uidvalidity=7, uid=1)
+    # Ящик — своего воркспейса: чужого нет, даже если права его называют.
+    await refused(gateway.issue("alien", PERMS), "list_messages", "нет в keys.env", account="gmail")
     # Сервер с чужим сертификатом пароля не получает.
     await refused(t, "list_messages", "CERTIFICATE_VERIFY_FAILED", account="forged")
     assert "me@forged.dev" not in str(LOGINS), LOGINS
@@ -190,6 +201,32 @@ async def waking():
     assert await runs(3)
     await api("POST", "/api/schedules/agent-a", json={"action": "resume"})
     await until(lambda: runs(4))
+    await idle()
+
+
+async def keys():
+    """Ящик подключили, сменили пароль и отключили правкой keys.env: коробка подхватывает на ходу."""
+    runs = lambda: actions.q("SELECT id FROM runs WHERE name = 'agent-late'")
+
+    async def count(n):
+        return len(await runs()) == n
+    agent("l", "late", "trigger: {mail: [post]}\n")
+    box.write("l/workspace.yaml", "title: L\n")
+    await asyncio.sleep(0.6)
+    assert not await runs()
+    f = box.write("l/keys.env", "MAIL_POST_USER=me@acme.dev\nMAIL_POST_PASS=wrong\nMAIL_POST_IMAP=mail.acme.dev\n")
+    await until(runs)
+    f.write_text(f.read_text().replace("wrong", "x"))
+    await until(lambda: "me@acme.dev" in LOGINS)
+    await idle()
+    was, inbox = len(await runs()), SERVER["me@acme.dev"][1]["INBOX"]["mails"]
+    inbox[50] = MSG
+    await until(lambda: count(was + 1))
+    del inbox[50]
+    assert len([n for n, _ in flows.MAIL if n == "late"]) == 1  # опрос с прежним паролем снят
+    f.unlink()
+    await until(lambda: not [n for n, _ in flows.MAIL if n == "late"])
+    assert [n for n, _ in flows.MAIL] == ["a"]
     await idle()
 
 
@@ -232,6 +269,7 @@ async def test():
     await asyncio.start_server(smtp, "127.0.0.1", 587)
     await box.start()
     await waking()
+    await keys()
     await reading(gateway.issue("a", PERMS))
     await sending()
 

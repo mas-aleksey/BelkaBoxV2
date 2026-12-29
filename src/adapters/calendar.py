@@ -1,6 +1,6 @@
 """Календарь Google по CalDAV: читать события, принять, создать, изменить, удалить.
 
-Вход — ящик из `mail.BOXES`, тот же пароль приложения. Права: `calendar.accounts` — читать,
+Вход — ящик воркспейса, `mail.mine`, тот же пароль приложения. Права: `calendar.accounts` — читать,
 `calendar.write` — менять. Изменения обратимы, поэтому идут без одобрения, когда write выдан.
 """
 
@@ -24,11 +24,10 @@ from gateway import require
 TZ = ZoneInfo(agents.TZ)
 
 
-def _dav(account: str, uid: str = "", method: str = "GET", cal: icalendar.Calendar | None = None) -> bytes:
-    a = mail.BOXES[account]
-    url = f"https://www.google.com/calendar/dav/{a['user']}/events/" + (urllib.parse.quote(uid, safe="") + ".ics" if uid else "")
+def _dav(box: mail.Box, uid: str = "", method: str = "GET", cal: icalendar.Calendar | None = None) -> bytes:
+    url = f"https://www.google.com/calendar/dav/{box.user}/events/" + (urllib.parse.quote(uid, safe="") + ".ics" if uid else "")
     r = urllib.request.Request(url, cal and cal.to_ical(), method=method, headers={
-        "Authorization": "Basic " + base64.b64encode(f"{a['user']}:{a['pass']}".encode()).decode(),
+        "Authorization": "Basic " + base64.b64encode(f"{box.user}:{box.password}".encode()).decode(),
         "Content-Type": "text/calendar; charset=utf-8"})
     with urllib.request.urlopen(r, timeout=30) as x:
         return x.read()
@@ -61,8 +60,8 @@ def events(ics: bytes, user: str, start: datetime, end: datetime) -> list[dict]:
 async def read_calendar(ctx: dict, args: dict) -> list:
     account, now = str(args["account"]), datetime.now(TZ)
     require(ctx, "calendar", "accounts", account)
-    ics = await asyncio.to_thread(_dav, account)
-    return events(ics, mail.BOXES[account]["user"], now, now + timedelta(days=args.get("days") or 7))
+    box = mail.mine(ctx["agent"], account)
+    return events(await asyncio.to_thread(_dav, box), box.user, now, now + timedelta(days=args.get("days") or 7))
 
 
 def moment(s: str) -> datetime:
@@ -98,13 +97,14 @@ def change(cal: icalendar.Calendar, user: str, args: dict) -> icalendar.Calendar
 async def edit_calendar(ctx: dict, args: dict) -> dict:
     account, uid = str(args["account"]), str(args.get("uid") or "")
     require(ctx, "calendar", "write", account)
+    box = mail.mine(ctx["agent"], account)
     if args.get("delete"):
         if not uid:  # пустой uid — адрес всего календаря
             raise ValueError("delete: нужен uid")
-        await asyncio.to_thread(_dav, account, uid, "DELETE")
+        await asyncio.to_thread(_dav, box, uid, "DELETE")
         return {"deleted": uid}
     if uid:
-        cal = icalendar.Calendar.from_ical(await asyncio.to_thread(_dav, account, uid))
+        cal = icalendar.Calendar.from_ical(await asyncio.to_thread(_dav, box, uid))
     else:
         if not all(args.get(k) for k in ("title", "start", "end")):
             raise ValueError("новое событие: нужны title, start, end")
@@ -114,5 +114,5 @@ async def edit_calendar(ctx: dict, args: dict) -> dict:
         e.add("UID", uid)
         e.add("DTSTAMP", datetime.now(UTC))
         cal.add_component(e)
-    await asyncio.to_thread(_dav, account, uid, "PUT", change(cal, mail.BOXES[account]["user"], args))
+    await asyncio.to_thread(_dav, box, uid, "PUT", change(cal, box.user, args))
     return {"saved": uid}
