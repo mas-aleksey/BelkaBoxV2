@@ -1,0 +1,20 @@
+# Метка версии (v1.0) — сборка образов, тесты и выкладка в ghcr.io под этой меткой и latest.
+name: images
+on: {push: {tags: ["v*"]}}
+permissions: {contents: read, packages: write}
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env: {REPO: ghcr.io/mas-aleksey}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          docker build -t $REPO/belkabox .
+          docker build -t $REPO/belkabox-incus -f incus/Dockerfile .
+      - run: for t in tests/test_*.py; do docker run --rm -v "$PWD:/t:ro" -w /t -e PYTHONPATH=src $REPO/belkabox python3 "$t"; done
+      - run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          for i in belkabox belkabox-incus; do
+            docker tag $REPO/$i $REPO/$i:${{ github.ref_name }}
+            docker push --all-tags $REPO/$i
+          done

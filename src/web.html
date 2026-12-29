@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BelkaBoxV2</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/md.js"></script>
+<style>
+.live { color: #2e9e4a; font-style: normal; font-size: 9px; margin-right: 4px; }
+  /* Общие стили — /style.css; здесь — только этой страницы. */
+  /* Три размера на все экраны: заголовок 16, текст 13, подписи 11 (таблицы 12). */
+  body { font-size: 13px }
+  #list .none, #tree .none, .note { font-size: 11px }
+  .swap { display: flex; align-items: center; gap: 10px }  /* отсюда разговор идёт иначе: модель, остановка, сжатие */
+  section:not(.busy) #tasks:not(:empty) ~ .stop { display: grid; background: #8884; color: inherit; margin-left: 6px }  /* ответа нет, только фоновые задачи */
+  .swap::before, .swap::after { content: ""; flex: 1; height: 6px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='6'%3E%3Cpath d='M0 3q3-4 6 0t6 0' fill='none' stroke='%23888'/%3E%3C/svg%3E") }
+  #dbody .cap { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; opacity: .6 }
+  #dbody * + .cap { margin-top: 32px }
+  #lims { flex: none; max-height: 40%; overflow: auto; padding: 8px 16px; border-top: 1px solid #8884; font-size: 11px }
+  #lims summary { cursor: pointer } #limsum span { margin-left: 12px } #lims .hot { color: #e55 } #lims .warn { color: #e90 }
+  #wslim { margin-top: 10px }
+  #wslim .sub + .sub { margin-top: 16px } #wslim .sub > b { font-size: 13px } #wslim span { float: right }
+  #wslim small { font-size: inherit; opacity: .55 }
+  #wslim .lim { margin-top: 6px }
+  #wslim .track { height: 4px; margin-top: 4px; border-radius: 2px; background: #8883 }
+  #wslim .fill { display: block; height: 100%; border-radius: 2px; background: oklch(0.62 0.18 250) }
+  #wslim .fill.warn { background: #e90 } #wslim .fill.hot { background: #e55 }
+  [hidden] { display: none !important }
+  .card { border: 1px solid #c9a227; border-radius: 6px; padding: 8px 10px; white-space: pre-wrap }
+  .card input, .card textarea { display: block; width: 100%; margin: 4px 0; padding: 4px 6px; font: inherit;
+    color: inherit; background: none; border: 1px solid #8884; border-radius: 4px }
+  .card textarea { height: 160px; max-height: none; field-sizing: fixed }
+  /* Шапки шторки и окна файла — серо-жёлтые, вложенные файлы светлее с каждым уровнем (--d). */
+  aside.files .row, #vbar { background: oklch(0.7 .035 85 / .16) }
+  aside.files .row { align-items: center; padding: 8px; gap: 8px }
+  aside.files #frow { padding-top: 0 }
+  #dbody, #tree { border-top: 1px solid #8884 }
+  #tree { margin-top: 0 }
+  aside.files .row b { flex: 1; font-size: 16px; text-align: center }
+  dialog { width: min(1100px, 94vw); height: 90vh; padding: 0; color: inherit; background: Canvas; border: 1px solid #8886 }
+  dialog[open] { display: flex; flex-direction: column }
+  #vbar { display: grid; grid-template-columns: minmax(auto, 1fr) minmax(0, auto) minmax(auto, 1fr); gap: 8px; align-items: center; padding: 8px; border-bottom: 1px solid #8884 }
+  #vbar b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px }
+  #vbar span { display: flex; gap: 8px; justify-content: flex-end } #vbar #vclose { justify-self: start }
+  #vnote { padding: 6px 16px; font-size: 11px } #vnote:empty { display: none }
+  #vbody { flex: 1; min-height: 0; display: flex }
+  #vbody > * { flex: 1; min-width: 0; box-sizing: border-box; border: 0 }
+  #vbody textarea { padding: 12px; font: 13px/1.5 ui-monospace, monospace; color: inherit; background: none; resize: none; outline: none;
+    max-height: none; field-sizing: fixed }
+  #vbody .look, #vbody .note { padding: 12px 16px; overflow: auto }
+  #vbody .look h1 { font-size: 1.5em } #vbody .look h2 { font-size: 1.25em } #vbody .look h3 { font-size: 1.1em }
+  #vbody img { object-fit: contain; min-height: 0 }
+  #vbody iframe { background: #fff }
+  #frow { gap: 4px } #frow button { flex: 1 }
+  #drawer [data-tab] { padding: 5px 10px; border-radius: 6px; opacity: .65 } #drawer [data-tab].on { opacity: 1; background: #8883; font-weight: 600 }
+  #tree button { display: flex; align-items: center; gap: 4px; min-height: 34px; padding: 0 0 0 calc(12px + var(--d, 0) * 18px); border-radius: 0; background: oklch(0.7 .035 85 / calc(var(--d, 0) * .055)); white-space: nowrap }
+  #tree button.sel { background: #8884 }
+  #tree small { opacity: .5; font-size: 11px; margin-left: 4px }
+  #tree button > span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis }
+  #tree button.top { font-weight: 400; opacity: .6 }
+  #tree i { font-style: normal; font-size: 20px; line-height: 1; padding: 6px 14px; opacity: .7 }
+  #fmenu { inset: auto; margin: 0; width: 240px; padding: 4px 0; color: inherit; background: Canvas; border: 1px solid #8886; border-radius: 10px; box-shadow: 0 6px 24px #0008 }
+  #fmenu div { padding: 8px 14px; font-size: 11px; opacity: .6; overflow-wrap: anywhere }
+  #fmenu button, #fmenu a { display: block; box-sizing: border-box; width: 100%; color: inherit; text-decoration: none; padding: 11px 14px; border: 0; border-top: 1px solid #8883; border-radius: 0; background: none; text-align: left }
+  #fmenu [data-op=rm] { color: #e55 }
+  /* Две колонки: список 20%, разговор — остальное; карточка воркспейса справа, по ⚙ или полоске. */
+  aside#nav { width: 20%; min-width: 260px }
+  #wsbar { display: flex; gap: 4px; align-items: flex-start; margin: 8px 8px 0 }
+  #ws { flex: 1; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px }
+  #wsbar button { position: relative; width: 48px; padding: 0; border: 0; background: none; font-size: 12px; text-align: center }
+  #ws b { display: grid; place-content: center; height: 46px; border: 1px solid #8886; border-radius: 8px; overflow: hidden; font-size: 20px }
+  #ws .on b { border-color: #2e9e4a; background: #2e9e4a33 }
+  #ws span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  #ws .cnt { position: absolute; top: -4px; right: -2px; font-style: normal }
+  #wsside { display: grid; gap: 4px }
+  #wsbar #wsside button { width: 30px; height: 30px; border: 1px solid #8886; border-radius: 6px; font-size: 15px }
+  #wsbar #wsside #wsgear { font-size: 21px; line-height: 1 }
+  #dbody textarea { display: block; width: 100%; height: 240px; margin: 4px 0; padding: 4px 6px; font: 12px ui-monospace, monospace;
+    color: inherit; background: none; border: 1px solid #8884; border-radius: 4px; box-sizing: border-box }
+  /* Блоки списка: у каждого свой оттенок, полоса слева и заливка; разговоры серые. */
+  #list .box { margin-bottom: 8px; border-left: 4px solid oklch(0.62 var(--c, .17) var(--hue, 0)); background: oklch(0.62 var(--c, .17) var(--hue, 0) / .12) }
+  #list .box button { border-radius: 0 }
+  #list .attn { --hue: 85 } #list .agents { --hue: 250 } #list .sys { --hue: 310 } #list .chats { --c: 0 }
+  #list .sec, #list .day { display: flex; gap: 6px; align-items: center; padding: 7px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; border-bottom: 1px solid #8884; background: oklch(0.62 var(--c, .17) var(--hue, 0) / .16) }
+  #list .day { padding-block: 2px }
+  #list .sec span { flex: 1 }
+  #list .sec [data-add] { margin: -7px -10px -7px 0; padding: 4px 12px; font-size: 16px }
+  #list .sec.hot { font-weight: 600 }
+  #list .item { display: flex; gap: 8px; align-items: center; padding: 6px 10px 6px 18px }
+  #list .item.on { background: #8883 }
+  .item .nm { flex: 1 }
+  .item small { display: block; font-size: 11px; opacity: .55 }
+  .item .st { font-size: 11px; opacity: .6 } .item .st[data-id] { color: #2e9e4a; opacity: 1; font-weight: 600 }
+  #ask { display: flex; gap: 10px; align-items: center; padding: 6px 14px; border-top: 1px solid #8883; background: #c9a22733 } #ask span { flex: 1 }
+  #list .item .g { opacity: .6; font-size: 20px; line-height: 1; margin: -6px -10px -6px -4px; padding: 8px 10px } #list .item .g:hover { opacity: 1 }
+  /* Бледные — время и кнопки, а не весь .meta: точка остаётся яркой. */
+  #list .meta { opacity: 1 } #list .meta .ago { opacity: .45 } #list .live { font-size: 11px; margin-right: 0 }
+  #list .meta [data-done] { opacity: .5; width: auto; font-size: 12px } #list .meta [data-done]:hover { opacity: 1 }
+  @media (hover: none) { #list .meta .rename { opacity: .5 } }
+  .cnt { background: #c9a227; color: #000; border-radius: 9px; padding: 0 6px; font-size: 11px; font-weight: 600 }
+  #new { margin: 8px 8px 0; padding: 8px; border: 1px solid #2e9e4a; border-radius: 6px; font-weight: 600 }
+  aside#drawer { width: 380px }
+  #dbody { flex: 1; overflow: auto; padding: 16px }
+  aside.files #prow { padding-top: 0; gap: 4px } #pick { flex: 1; min-width: 0; margin: 0 }
+  #dbody dl { margin: 0 } #dbody .rows div { display: flex; justify-content: space-between; gap: 16px; padding: 6px 0; border-top: 1px solid #8884 }
+  #dbody .rows button { padding: 0; border: 0 } #dbody .rows select { margin: 0; padding: 1px 4px }
+  #dbody .rows div:last-child { border-bottom: 1px solid #8884 }
+  #dbody dd { margin: 0; text-align: right }
+  #dbody .btns { display: flex; gap: 8px; margin-top: 20px } #dbody .btns button { flex: 1; padding: 10px }
+  #dbody table { width: 100%; border-collapse: collapse; font-size: 12px }
+  #dbody td, #dbody th { padding: 4px 0; border-bottom: 1px solid #8883; text-align: right } #dbody td:first-child { text-align: left }
+  #dbody p { margin: 0 0 16px }
+  #win { grid-column: 1/-1 !important; grid-row: 1/-1 !important }
+  details.prompt > summary { cursor: pointer; font-family: system-ui, sans-serif }
+  .pin { -webkit-line-clamp: 1 }
+  .stopping #stop { opacity: .4; pointer-events: none }
+  #back, #dclose { display: none }
+  @media (max-width: 700px) {
+    #top { --aw: 100vw }
+    aside#nav { width: var(--aw) }
+    #fold, #rfold { display: none }
+    #back, #dclose { display: inline-block }
+    aside.files .row b { padding-right: 36px }  /* ширина ← */
+    #win { height: 100vh; height: 100dvh }
+    aside#drawer { width: 100vw }
+  }
+  /* Свайп назад: старый экран уезжает вправо, под ним сразу новый. */
+  ::view-transition-old(root) { z-index: 1; animation: .25s ease-out swipe } ::view-transition-new(root) { animation: none }
+  @keyframes swipe { to { transform: translateX(100%) } }
+  #add { width: min(460px, 94vw); height: fit-content; border-radius: 10px }
+  #add form { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 0; margin: 0 } #add b { font-size: 16px }
+  #add label { font-size: 11px } #add div { display: flex; gap: 8px; justify-content: flex-end }
+  #add input, #add textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px; font: 13px system-ui, sans-serif; color: inherit; background: none; border: 1px solid #8886; border-radius: 6px }
+  #add textarea { max-height: none; field-sizing: fixed; resize: vertical }
+  @media (max-width: 700px) { dialog:not(#add) { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0 } }
+</style>
+</head>
+<body>
+<div id="top">
+<aside id="nav"><div id="wsbar"><div id="ws"></div><div id="wsside"><button id="wsadd" title="новый воркспейс">＋</button><button id="wsgear" title="воркспейс: границы, инструкции, файлы">⚙</button></div></div><button id="new" hidden>+ Новый разговор</button><div id="list"></div></aside>
+<button id="fold" title="список разговоров" aria-label="скрыть или показать список разговоров"></button>
+<div id="panes">
+  <div id="empty"><span class="note">Выберите разговор слева.</span></div>
+  <section id="win" hidden style="--w:60;--h:24">
+    <header><button id="back" title="к списку">←</button><span class="who" id="who"></span></header>
+    <div class="logbox"><div class="pin" id="pin" hidden></div><div class="log" id="log"><div id="msgs"></div><div id="live" class="msg assistant" hidden></div><div id="wait" class="msg note" hidden>агент работает…</div><div id="err" class="msg" hidden style="color:#e55;white-space:pre-wrap"></div></div><button class="down" id="down" type="button" hidden title="к последнему ответу">↓</button></div>
+    <div class="queue" id="queue" hidden></div>
+    <div id="ask" hidden><span>❓ Агент ждёт ответа. Напишите ему, а если ответ не нужен — уберите.</span><button id="done">✓ Убрать</button></div>
+    <form id="form"><div class="field"><textarea id="text" rows="1"></textarea></div>
+      <div class="bar">
+        <label class="clip" title="приложить файлы: путь допишется в сообщение">+<input type="file" id="file" multiple></label>
+        <select class="model" id="model" title="модель этого разговора"></select>
+        <select class="effort" id="effort" title="усилие модели в этом разговоре: сколько она думает над ходом">
+          <option value="low">low</option><option value="medium">med</option><option value="high">high</option>
+          <option value="xhigh">xhigh</option><option value="max">max</option></select>
+        <span class="note" id="tasks" title="работает в фоне; закончится — агент продолжит сам"></span>
+        <button class="send" title="отправить; во время ответа — в очередь">↑</button>
+        <button class="stop" type="button" id="stop" title="остановить ответ, а если его нет — фоновые задачи">■</button></div></form>
+  </section>
+</div>
+<button id="rfold" title="карточка и файлы" aria-label="скрыть или показать карточку"></button>
+<aside class="files" id="drawer"><div class="row"><button id="dclose" title="назад" aria-label="назад">←</button><b id="dname"></b></div>
+  <div class="row" id="frow"><button data-tab="info">Воркспейс</button><button data-tab="agent" id="tagent">Агенты</button><button data-tab="sys" id="tsys">Скрипты</button></div>
+  <div class="row" id="prow"><select id="pick" aria-label="агент или скрипт"></select><button data-tab="agent">Обзор</button><button data-tab="files">Файлы</button></div>
+  <div id="dbody"></div><div id="tree"></div>
+  <details id="lims"><summary title="занято за 5 часов · за неделю">Лимиты<span id="limsum"></span></summary><div id="wslim"></div></details></aside>
+</div>
+<div id="fmenu" popover></div>
+<dialog id="view"><div id="vbar"><button id="vclose" title="назад" aria-label="назад">←</button><b id="vname"></b>
+  <span><button id="vact"></button><button id="vmenu" title="действия" aria-label="действия">⋯</button></span></div><div id="vnote" class="note"></div><div id="vbody"></div></dialog>
+<dialog id="add"><form></form></dialog>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const api = (path, body) => fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {})
+  .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok && !d.note) throw new Error(r.status); return d; });
+const ago = ts => { const s = (Date.now() - new Date(ts)) / 1000;
+  return s < 60 ? "сейчас" : s < 3600 ? `${s / 60 | 0}м` : s < 86400 ? `${s / 3600 | 0}ч` : `${s / 86400 | 0}д`; };
+const narrow = () => innerWidth <= 700;
+
+// Левый список сворачивается (на телефоне это экран списка), карточка справа закрыта, пока не нажали ⚙.
+const store = (k, d) => JSON.parse(localStorage.getItem(k) ?? JSON.stringify(d));
+const seen = store("seen", {});  // отметка «готово, не видел»: updated_at, при котором разговор открывали
+let first = !localStorage.getItem("seen");
+let cur = +location.hash.slice(1) || null, es = null, LIST = {agents: [], threads: [], defaults: {}}, draft = null, ACTS = [], stick = true;
+// Воркспейс — в URL (?ws=), чтобы ссылка и перезагрузка открывали его же; запасной — последний выбранный.
+let ws = new URLSearchParams(location.search).get("ws") || store("ws", ""), chip = store("chip", ""), SYS = [];
+document.body.classList.toggle("folded", narrow() ? !!cur : store("folded", false));
+document.body.classList.add("rfolded");
+$("fold").onclick = () => localStorage.setItem("folded", document.body.classList.toggle("folded"));
+$("back").onclick = () => { open(null); document.body.classList.remove("folded"); };
+
+const day = ts => { const d = new Date(ts), t = new Date(); t.setHours(0, 0, 0, 0);
+  const n = Math.round((t - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+  return n === 0 ? "Сегодня" : n === 1 ? "Вчера" : "Ранее"; };
+const state = t => t.status === "queued" ? "в очереди" : ago(t.updated_at);
+const asks = t => t.status === "need_human" && !t.pending;  // с карточкой — ждёт решения по ней, а не «убрать»
+const done = id => api(`/api/threads/${id}/done`, {}).catch(() => alert("не сохранилось"));
+const nick = a => LIST.defaults?.[a]?.title || a;  // имя агента для человека: title из настроек
+const row = (t, agent) => `<button data-id="${t.id}" class="${t.id === cur ? "open" : ""}${t.status === "running" ? " busy" : ""}" title="#${t.id} · ${esc(t.status)}">` +
+  `<i class=ctx></i><span class=meta>${agent && asks(t) ? `<span class=rename data-done="${t.id}" title="ответ не нужен">✓ убрать</span>` : `<span class=rename data-name="${t.id}" title="переименовать">✎︎</span>`}${t.live || t.status === "running" ? `<b class=live title="${t.status === "running" ? "работает" : "процесс жив: ответ сразу"}">●</b>` : ""}<span class=ago>${state(t)}</span></span><span class=tt>` +
+  (agent ? `<span class=ag>${esc(nick(t.agent))}</span>` : "") + `${t.pending > 0 ? "⚑ " : t.status === "need_human" ? "❓ " : t.status === "error" ? "⚠ " : ""}` +
+  `${esc(t.title.length > 42 ? t.title.slice(0, 42) + "…" : t.title)}</span></button>`;
+
+// Сверху три раскрывающихся списка: ⚑ ждёт вас, агенты, скрипты расписания; ниже — разговоры
+// выбранного агента (chip). Выбран всегда кто-то один, по умолчанию главный: он первый в списке.
+const OPEN = store("open", {attn: true});
+const unread = t => seen[t.id] !== t.updated_at;
+const daily = c => { const m = /^(\d+) (\d+) \* \* \*$/.exec(c); return m && `ежедневно в ${m[2].padStart(2, "0")}:${m[1].padStart(2, "0")}`; };
+function sec(key, title, n, body, hot = 0, folded = "") {
+  return `<div class="box ${key}"><button class="sec${hot ? " hot" : ""}" data-sec=${key}>${OPEN[key] ? "▾" : "▸"} <span>${title} · ${n}</span>` +
+    `${hot ? `<b class=cnt>${hot}</b>` : ""}${key === "agents" ? "<b data-add title='новый агент'>＋</b>" : ""}</button>${OPEN[key] ? body : folded}</div>`;
+}
+const isMain = a => LIST.defaults[a].chat;
+const team = () => LIST.agents.filter(a => LIST.defaults[a]?.workspace === ws).sort((a, b) => !!isMain(b) - !!isMain(a));  // главный первый
+// ⚑ — что без человека не сдвинется: действие без решения, вопрос без ответа, упавший прогон, пока его не открыли,
+// и агент, который не запускается. Отсюда же числа у агентов и у чужих воркспейсов.
+const due = has => [...LIST.agents.filter(a => has(a) && LIST.defaults[a].error), ...LIST.threads.filter(t => has(t.agent) &&
+  (t.pending > 0 || t.status === "need_human" || (t.status === "error" && unread(t))))];
+function agentRow(a) {
+  const d = LIST.defaults[a], ts = LIST.threads.filter(t => t.agent === a), n = due(x => x === a).length, s = SYS.find(x => x.name === `agent-${a}`);
+  const now = ts.find(t => t.status === "running") || ts.find(t => t.status === "queued");
+  const kind = s ? s.status === "PAUSED" ? "⏸ пауза" : s.next ? `следующий ${soon(s.next)}` : "по письму" : d.chat ? "главный" : "";
+  return `<button class="item${a === chip ? " on" : ""}" data-chip="${esc(a)}" title="${esc(d.error || a)}">` +
+    `<span class=nm>${d.error ? "⚠ " : ""}${esc(nick(a))}<small>${[kind, d.today && `сегодня ${d.today}`].filter(Boolean).join(" · ")}</small></span>` +
+    (now ? `<span class=st data-id="${now.id}" title="открыть разговор">● ${state(now)}</span>` : n || !ts[0] ? "" : `<span class=st>${ago(ts[0].updated_at)}</span>`) +
+    (n ? `<b class=cnt>${n}</b>` : "") + "<span class=g title='карточка агента'>⚙</span></button>";
+}
+function drawList() {
+  for (const t of LIST.threads) if (t.id === cur || first) seen[t.id] = t.updated_at;
+  if (LIST.threads.length) { first = false; localStorage.setItem("seen", JSON.stringify(seen)); }
+  const spaces = LIST.workspaces || {}, ids = Object.keys(spaces);
+  if (ids.length && !ids.includes(ws)) setWs(ids[0]);
+  syncUrl();
+  const all = team(), main = all.filter(isMain);
+  if (LIST.agents.length && !all.includes(chip)) chip = main[0] || "";
+  $("new").hidden = !main.length;
+  const waits = w => due(a => LIST.defaults[a]?.workspace === w);
+  const dueRow = x => x.id ? row(x, true) : `<button data-chip="${esc(x)}"><span class=tt><span class=ag>${esc(nick(x))}</span>⚠ ${esc(LIST.defaults[x].error.slice(0, 80))}</span></button>`;
+  $("ws").innerHTML = ids.map(w => { const {title, icon} = spaces[w], n = waits(w).length;
+    return `<button data-ws="${esc(w)}"${w === ws ? " class=on" : ""} title="${esc(title)}"><b>${esc(icon)}</b><span>${esc(title)}</span>${n ? `<i class=cnt>${n}</i>` : ""}</button>`; }).join("");
+  const attn = waits(ws), sys = scripts();
+  const sysRow = s => { const r = s.last;
+    return `<button class=item data-sys="${esc(s.name)}"><span class=nm>${esc(s.title)}<small>${esc(daily(s.cron) || s.cron)}` +
+      `${s.status === "PAUSED" ? " · ⏸ пауза" : ""}</small></span><span class=st>${r ? `${esc(r.status)} ${ago(r.started)}` : ""}</span><span class=g>⚙</span></button>`; };
+  const busy = LIST.threads.filter(t => t.status === "running" && all.includes(t.agent)).length;
+  const rows = LIST.threads.filter(t => t.agent === chip);
+  let last = "";
+  $("list").innerHTML =
+    sec("attn", "⚑ Ждёт вас", attn.length, attn.map(dueRow).join("") || "<div class=none>ничего не ждёт</div>", attn.length) +
+    (main.length ? sec("agents", "Агенты", all.length + (busy ? ` · <i class=live title="работают сейчас">● ${busy}</i>` : ""), all.map(agentRow).join(""), 0,
+      all.filter(a => isMain(a) || a === chip).map(agentRow).join("")) : "") +
+    (sys.length ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join("")) : "") +
+    `<div class="box chats">` +
+    (rows.map(t => (day(t.updated_at) !== last ? `<div class=day>${last = day(t.updated_at)}</div>` : "") + row(t, false)).join("")
+     || "<div class=none>разговоров нет</div>") + "</div>";
+  $("dname").textContent = spaces[ws]?.title || ws; $("tsys").hidden = !sys.length;
+  drawPick();
+}
+const scripts = () => SYS.filter(s => s.workspace === ws);
+function drawPick() {  // выпадашка карточки: агенты или скрипты, по вкладке
+  const sys = dtab === "sys", list = sys ? scripts().map(s => [s.name, s.title]) : team().map(a => [a, nick(a)]);
+  const html = list.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+  if (sys && !list.some(([v]) => v === fsys)) fsys = list[0]?.[0];
+  if ($("pick").innerHTML !== html) $("pick").innerHTML = html;
+  $("pick").value = sys ? fsys : chip;
+}
+function setWs(w) {
+  if (w === ws) return;
+  ws = w; chip = ""; localStorage.setItem("ws", JSON.stringify(ws));
+  if (shown()) wsDrawer("info");
+}
+function syncUrl() {
+  const u = new URL(location);
+  if (ws && u.searchParams.get("ws") !== ws) { u.searchParams.set("ws", ws); history.replaceState(null, "", u); }
+}
+// «+»: анкета уходит первым сообщением главному агенту — он создаёт по своему скиллу. Папку нового воркспейса
+// делает коробка, анкету получает его главный. Поле: подпись, подсказка, обязательно ли, строк.
+const REST = ["Доступы и детали", "почта, чаты, репозитории, VPN, заметки, переменные .env. Без паролей: агент скажет, куда положить ключи", false, 4];
+const ADD = {
+  ws: ["Новый воркспейс", ["Название", "", true], ["Иконка", "эмодзи или две буквы"], ["Что должен делать", "", true, 4], REST],
+  agent: ["Новый агент", ["Имя", "можно оставить пустым"], ["Что должен делать", "", true, 4], ["Когда запускать", "каждый день в 9, по письму, по просьбе"], REST]};
+function addForm(kind) {
+  const [title, ...fields] = ADD[kind], f = $("add").firstChild;
+  let to = kind === "agent" && ws;
+  f.innerHTML = `<b>${title}</b>` + fields.map(([label, hint, must, rows]) => `<label>${label}${must ? " *" : ""}` +
+    `<${rows ? `textarea rows=${rows}` : "input"} name="${label}" placeholder="${hint}"${must ? " required" : ""}>${rows ? "</textarea>" : ""}</label>`).join("") +
+    `<div><button type=button>Отмена</button><button>Создать</button></div>`;
+  f.querySelector("[type=button]").onclick = () => $("add").close();
+  f.onsubmit = async e => {
+    e.preventDefault(); e.submitter.disabled = true;
+    const v = Object.fromEntries(new FormData(f));
+    const text = [title, ...Object.entries(v).filter(([, v]) => v.trim()).map(([k, v]) => `${k}: ${v.trim()}`),
+      "", "Сначала покажи план и уточни важное. Создавай после моего «да»."].join("\n");
+    try {
+      if (!to) {  // повтор после сбоя отправки второй воркспейс не создаёт
+        const w = {title: v["Название"].trim(), icon: v["Иконка"].trim()};
+        to = (await api("/api/workspaces", w)).ws;
+        LIST.workspaces[to] = {...w, icon: w.icon || w.title[0]};  // до следующего списка с сервера
+      }
+      const r = await api("/api/send", {agent: to, text});
+      $("add").close(); chip = ""; setWs(to); open(r.thread);
+    } catch { alert("не отправилось"); e.submitter.disabled = false; }
+  };
+  $("add").showModal();
+}
+$("wsadd").onclick = () => addForm("ws");
+$("ws").onclick = e => { const b = e.target.closest("[data-ws]"); if (b) { setWs(b.dataset.ws); drawList(); } };
+$("wsgear").onclick = () => wsDrawer("info");
+$("nav").onclick = async e => {
+  const c = e.target.closest("[data-chip]"), r = e.target.closest("[data-id]"),
+    k = e.target.closest("[data-sec]"), y = e.target.closest("[data-sys]"), m = e.target.closest("[data-name]"), d = e.target.closest("[data-done]");
+  if (e.target.closest("[data-add]")) return addForm("agent");
+  if (d) return done(d.dataset.done);
+  if (m) {
+    const name = prompt("Имя разговора, пустое — придумать заново", LIST.threads.find(t => t.id === +m.dataset.name).title);
+    if (name !== null) await api(`/api/threads/${m.dataset.name}/title`, {title: name}).catch(() => alert("не сохранилось"));
+    return;
+  }
+  if (k) { OPEN[k.dataset.sec] = !OPEN[k.dataset.sec]; localStorage.setItem("open", JSON.stringify(OPEN)); drawList(); }
+  else if (y) { fsys = y.dataset.sys; wsDrawer("sys"); }
+  else if (r) open(+r.dataset.id);
+  else if (c) {
+    select(c.dataset.chip);
+    if (e.target.closest(".g")) wsDrawer("agent");
+    else if (narrow()) $("list").querySelector(".item.on").scrollIntoView({behavior: "smooth"});  // его разговоры — ниже
+  }
+};
+// Выбранный агент один на список слева и вкладку «Агенты» карточки.
+const shown = t => !document.body.classList.contains("rfolded") && (!t || t === dtab);  // открыта ли карточка, на вкладке ли t
+function select(agent) {
+  const same = agent === chip;
+  chip = agent; localStorage.setItem("chip", JSON.stringify(chip)); drawList();
+  if (!same && (shown("agent") || shown("files"))) tab(dtab);
+}
+$("pick").onchange = () => { if (dtab === "sys") { fsys = $("pick").value; tab("sys"); } else select($("pick").value); };
+// Новый разговор с главным агентом — сразу пустое окно, как в панели ассистента: разговор заводит первое сообщение.
+$("new").onclick = () => {
+  const agent = LIST.agents.find(a => LIST.defaults[a].chat && LIST.defaults[a].workspace === ws);
+  enter(null, agent); select(agent);
+  fillOpts({}, LIST.defaults?.[agent] || {});
+  drawTasks([]);
+  $("text").focus();
+};
+
+function open(id) {  // разговор из «Требует внимания» — переключает на свой воркспейс
+  const a = LIST.threads.find(t => t.id === id)?.agent, w = LIST.defaults[a]?.workspace;
+  if (w) setWs(w);
+  if (a) select(a);
+  enter(id, a || draft); drawList();
+}
+// Окно разговора с чистого листа: id null — новый. Недописанное остаётся у своего разговора.
+const TEXTS = {}, key = () => cur ?? draft;
+function enter(id, agent) {
+  TEXTS[key()] = $("text").value;
+  cur = id; draft = id ? null : agent; location.hash = id ?? "";
+  $("text").value = TEXTS[key()] || ""; $("text").placeholder = "";
+  $("msgs").replaceChildren(); ACTS = []; drawQueue([]); head(agent);
+  $("live").hidden = $("wait").hidden = $("ask").hidden = $("err").hidden = stick = true;
+  $("win").classList.remove("busy");
+  scrolled(); connect();
+  if (narrow()) document.body.classList.add("folded");
+}
+function head(agent) {
+  const title = cur ? LIST.threads.find(t => t.id === cur)?.title || "#" + cur : "новый разговор";
+  $("who").innerHTML = `<b>${esc(nick(agent))}</b> · ${esc(title)}`;
+}
+// Один поток на вкладку: список и открытый разговор. Обрыв — EventSource переподключится сам,
+// сервер начнёт с полного состояния.
+function connect() {
+  es?.close();
+  es = new EventSource("/api/stream" + (cur ? `?thread=${cur}` : ""));
+  $("win").hidden = !cur && !draft; $("empty").hidden = !$("win").hidden;
+  es.addEventListener("list", e => {
+    const now = () => JSON.stringify([chip, LIST.defaults[chip]?.now]), was = now();
+    LIST = JSON.parse(e.data);
+    drawList();
+    if (shown("agent") && now() !== was) loadAgent();  // прогон начался, сменил этап или кончился
+    const t = LIST.threads.find(t => t.id === cur);
+    if (t) head(t.agent);  // имя новому разговору сервер даёт по ходу ответа
+  });
+  es.addEventListener("reset", e => { const f = JSON.parse(e.data); if (f.length) { $("msgs").replaceChildren(); stick = true; add(f); cards(); } });
+  // Ответ живого процесса по мере генерации; пузырь уходит, когда то же сообщение пришло из журнала.
+  es.addEventListener("draft", e => {
+    const t = JSON.parse(e.data);
+    if (!t) return;
+    $("live").innerHTML = `<div class=body>${md(t)}</div>`; $("live").hidden = false; $("wait").hidden = true;
+    stay();
+  });
+  es.addEventListener("items", e => add(JSON.parse(e.data)));
+  es.addEventListener("meta", e => {
+    const d = JSON.parse(e.data), t = d.thread, def = LIST.defaults?.[t.agent] || {};
+    fillOpts(t, def);
+    if (t.status !== "running") $("live").hidden = true;
+    $("wait").hidden = t.status !== "running" || d.starting || !$("live").hidden;
+    $("text").placeholder = t.status === "running" ? "" : d.hint;
+    $("ask").hidden = !asks({...t, pending: d.actions.some(a => a.status === "pending")});
+    $("win").classList.remove("stopping");
+    $("win").classList.toggle("busy", t.status === "running");
+    drawQueue(d.queued || []);
+    drawTasks(d.tasks);
+    $("err").hidden = !t.error; $("err").textContent = t.error ? `⚠ ${t.error}` : "";
+    head(t.agent);
+    ACTS = d.actions; cards();
+  });
+}
+
+const when = ts => ts ? new Date(ts).toLocaleString("ru", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"}) : "—";
+const dur = r => { const s = (new Date(r.finished) - new Date(r.started)) / 1000 | 0; return s < 60 ? `${s}с` : `${s / 60 | 0}м ${s % 60}с`; };
+// Шторка: одна карточка на воркспейс, вкладки — он сам, агенты (обзор и файлы выбранного), скрипты; лимиты внизу всегда.
+function wsDrawer(t = dtab) {
+  document.body.classList.remove("rfolded"); sessionStorage.setItem("ropen", 1);  // перезагрузка откроет снова
+  $("limsum").textContent = $("wslim").textContent = "…"; loadLimits(ws);
+  drawList(); tab(t);
+}
+// Имя семейства (opus) — самая новая модель каталога, как agents.latest.
+const model = m => LIST.models?.find(x => x.id === m || x.id.includes(`-${m}-`));
+const named = m => { const x = model(m); return !x || x.id === m ? m : `${m} · ${x.name.replace(/^\S+ /, "")}`; };
+async function loadWs() {
+  const w = ws, s = await fetch(`/api/workspaces/${w}`).then(r => r.json());
+  if (!shown("info") || w !== ws) return;
+  const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`, d = LIST.defaults[w] || {};  // d — главный агент
+  const top = (k, v) => `<button data-top=${k} data-old="${esc(v)}" title="поменять">${esc(v)} ✎︎</button>`;
+  const pick = (k, v, all) => `<select data-main=${k}>${[...new Set([...all, v])].map(o => `<option value="${esc(o)}"${o === v ? " selected" : ""}>${esc(named(o))}</option>`).join("")}</select>`;
+  $("dbody").innerHTML = (s.error ? `<p class=note>✗ ${esc(s.error)}</p><dl class=rows>` : `<dl class=rows>` + row("Иконка", top("icon", s.icon)) + row("Название", top("title", s.title)) +
+    row("Почта", esc(s.mail.join(", ")) || "нет") +
+    row("Telegram", s.chat ? `<a href="https://t.me/c/${String(s.chat).slice(4)}/1" target=_blank>открыть чат ↗</a>` : "нет") +
+    (s.browser ? row("Браузер", `<a href="/${w}/browser" target=_blank>открыть ↗</a>`) : "") +
+    (d.model ? row("Модель главного", pick("model", d.model, ["fable", "opus", "sonnet", "haiku"])) +
+      row("Усилие главного", pick("effort", d.effort || "medium", ["low", "medium", "high", "xhigh", "max"])) : "")) +
+    row("Все настройки", `<button data-wsyaml title="агентам не виден, правят человек и ассистент">workspace.yaml ✎︎</button>`) + `</dl>`;
+}
+// Правка одной строки настроек, остальное — как было; кривой итог сервер откатит сам.
+async function saveYaml(path, edit) {
+  const r = await fetch(fileUrl(path)), text = edit(await r.text());
+  return fop({op: "save", path, version: r.headers.get("X-Version"), text}).catch(e => alert(`не сохранилось: ${e.message}`));
+}
+async function setTop(k, old) {
+  const v = prompt({icon: "Эмодзи или 1–3 буквы, пустое — первая буква названия", title: "Название воркспейса"}[k], old)?.trim();
+  if (v === undefined || v === old) return;
+  const re = new RegExp(`^${k}:.*\n?`, "m"), line = v && `${k}: ${JSON.stringify(v)}\n`;
+  await saveYaml("workspace.yaml", t => re.test(t) ? t.replace(re, () => line) : line + t);
+  loadWs();
+}
+const VAL = ".*?(?=[ \t]+#|[ \t]*$)";  // значение после «ключ:», комментарий в строке остаётся
+async function setMain(k, v) {  // main — блоком с отступом 2; записан иначе — сервер не примет, поправить в файле
+  const def = LIST.defaults[ws], re = new RegExp(`^(main:.*\n(?:(?:[ \t#].*)?\n)*?  ${k}:)${VAL}`, "m"), s = JSON.stringify(v);
+  const ok = await saveYaml("workspace.yaml", t => re.test(t) ? t.replace(re, (_, a) => `${a} ${s}`) : t.replace(/^main:.*$/m, m => `${m}\n  ${k}: ${s}`));
+  if (ok) def[k] = v;
+  return ok;
+}
+function setOwn(k, v) {  // у главного агента настройки в workspace.yaml, у остальных — в своём agent.yaml
+  if (isMain(chip)) return setMain(k, v);
+  const re = new RegExp(`^${k}:${VAL}`, "m"), line = `${k}: ${JSON.stringify(v)}`;
+  return saveYaml("/agent/agent.yaml", t => re.test(t) ? t.replace(re, () => line) : `${t.trimEnd()}\n${line}\n`);
+}
+async function setName() {
+  const a = chip, old = nick(a), v = prompt(`Имя агента в панели, пустое — ${a}`, old)?.trim();
+  if (v === undefined || v === old || !await setOwn("title", v)) return;
+  LIST.defaults[a].title = v; drawList(); loadAgent();
+}
+async function setKeep(sel) {
+  const v = +sel.value, old = +sel.dataset.keep;
+  const ok = (v > old || confirm(`Срок — ${days(v)}. Разговоры, где дольше не было сообщений, ближайшей ночью удалятся безвозвратно. Продолжить?`)) &&
+    await setOwn("retention_days", v);
+  if (ok) loadAgent(); else sel.value = old;
+}
+const soon = ts => {  // ближайшее время словами: «в 01:00», «завтра в 17:00», «27 декабря в 21:00»
+  const d = new Date(ts), days = Math.round((new Date(ts).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
+  return (days === 0 ? "" : days === 1 ? "завтра " : d.toLocaleDateString("ru", {day: "numeric", month: "long"}) + " ") +
+    "в " + d.toLocaleTimeString("ru", {hour: "2-digit", minute: "2-digit"});
+};
+// Лимиты подписок воркспейса: запрос к модели идёт отдельно, карточка не ждёт его.
+async function loadLimits(w) {
+  const r = await fetch(`/api/workspaces/${w}/limits`).then(r => r.json()).catch(e => ({error: String(e)})), l = r.limits;
+  if (w !== ws) return;
+  const pct = x => Math.round(x.used * 100), level = x => pct(x) >= 90 ? "hot" : pct(x) >= 75 ? "warn" : "";
+  const bar = x => `<div class=lim>${{"5h": "5 часов", "7d": "Неделя"}[x.name] || esc(x.name)}${x.reset ? `<small> · сброс ${soon(x.reset * 1000)}</small>` : ""}<span>${pct(x)}%</span><div class=track><i class="fill ${level(x)}" style="width:${pct(x)}%"></i></div></div>`;
+  const sub = x => `<div class=sub><b>${esc(x.name)}</b>${x.current ? ` <i class=live title="работает сейчас">●</i>` : ""}` +
+    `${x.until ? `<span class=hot>недоступна${x.windows.some(l => l.reset * 1000 === Date.parse(x.until)) ? "" : `, откроется ${soon(x.until)}`}</span>` : ""}${x.windows.map(bar).join("") || "<div><small>нет данных о лимитах</small></div>"}</div>`;
+  const subs = l && !l.error ? l.subs || [{name: "подписка", windows: l.windows}] : [];
+  $("limsum").innerHTML = r.error || l?.error ? "<span class=hot>✗ не получены</span>" : l === null ? "<span>нет</span>" : subs.map(x => `<span>${esc(x.name)} ` +
+    (x.until ? "<b class=hot>недоступна</b>" : x.windows.map(w => `<b class="${level(w)}">${pct(w)}%</b>`).join(" · ") || "нет данных") + "</span>").join("");
+  $("wslim").innerHTML = r.error || l?.error ? `<span class=hot>✗ ${esc(r.error || l.error)}</span>`
+    : l === null ? "лимитов нет"
+    : (l.status === "rejected" ? `<div class=hot>исчерпан${l.reset ? `, сброс ${soon(l.reset * 1000)}` : ""}${l.message ? `: ${esc(l.message)}` : ""}</div>` : "") +
+      subs.map(sub).join("");
+}
+$("dclose").onclick = () => { document.body.classList.add("rfolded"); sessionStorage.removeItem("ropen"); };
+$("rfold").onclick = () => shown() ? $("dclose").onclick() : wsDrawer();
+// Сводка журнала: строки — показатели, столбцы — сегодня, эта неделя, 7 дней; строки из одних нулей не нужны.
+function statsTable(st) {
+  if (!st?.some(p => p.runs)) return "";
+  const rows = [["запусков", p => p.runs], ["ошибок", p => p.error], ["ждали человека", p => p.need_human],
+    ["среднее время", p => p.avg_sec && dur({started: 0, finished: p.avg_sec * 1000})],
+    ...[...new Set(st.flatMap(p => Object.keys(p.tags)))].map(t => [t, p => p.tags[t]])].filter(([, f]) => st.some(f));
+  return `<div class=cap>Статистика</div><table><tr><td></td>${st.map(p => `<th>${esc(p.period)}</th>`).join("")}</tr>` +
+    rows.map(([k, f]) => `<tr><td>${esc(k)}</td>${st.map(p => `<td>${esc(f(p) || 0)}</td>`).join("")}</tr>`).join("") + "</table>";
+}
+// Карточка агента и скрипта: строки, пауза и запуск (если есть расписание). last — любой запуск, work — последний непустой,
+// now — идущий прогон. STARTS — где нажали «Запустить», а прогон ещё не начался: имя → прежний последний запуск.
+const STAGE = {check: "ищет работу", work: "работает", stop: "останавливается", limit: "ждёт лимит подписки"}, STARTS = {};
+const job = () => dtab === "sys" ? fsys : `agent-${chip}`;
+let LAST = null;
+const link = (r, t) => r.thread ? `<a href="#${r.thread}" data-id="${r.thread}">${t}</a>` : t;
+function jobCard(rows, sc, last, work, now, about = "", stats) {
+  const paused = sc?.status === "PAUSED", k = job();
+  const run = r =>  // есть разговор — итог в нём, нет — итог здесь
+    link(r, when(r.started) + ({need_human: " · ждал человека", error: " · ошибка"}[r.status] || "") + (r.tags || []).map(t => ` · ${esc(t)}`).join("") + (r.thread ? "" : ` · ${esc(r.text)}`));
+  LAST = last?.started;
+  if (now || STARTS[k] !== LAST) delete STARTS[k];
+  if (now) rows.push(["Сейчас", link(now, `<i class=live>●</i> ${STAGE[now.stage]} · ${dur({started: now.since, finished: Date.now()})}`)]);
+  const [text, act] = {check: ["■ Остановить", "stop"], work: ["■ Остановить", "stop"], stop: ["останавливаю…"], limit: ["▶ Запустить"]}[now?.stage]
+    || (k in STARTS ? ["запускаю…"] : sc ? ["▶ Запустить", "run"] : []);
+  if (sc) rows.push(["Следующий", paused ? "на паузе" : sc.next ? soon(sc.next) : "по новому письму"]);
+  if (last) rows.push(["Последний", run(last)]);
+  if (work && work.started !== last.started) rows.push(["С работой", run(work)]);
+  const box = el("div");
+  box.innerHTML = about + `<dl class=rows>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>` +
+    "<div class=btns>" + (sc ? `<button data-a="${paused ? "resume" : "pause"}">${paused ? "▶ Включить" : "⏸ Пауза"}</button>` : "") +
+    (text ? `<button ${act ? `data-a=${act}` : "disabled"} title="${act === "stop" ? "следующий запуск возьмёт ту же работу" : "разовый прогон вне очереди, пауза остаётся"}">${text}</button>` : "") + "</div>" + statsTable(stats);
+  if (box.innerHTML !== $("dbody").innerHTML) $("dbody").replaceChildren(...box.childNodes);  // то же самое не трогать: слетит выделение текста
+}
+const days = n => n.toLocaleString("ru", {style: "unit", unit: "day", unitDisplay: "long"});
+async function loadAgent() {
+  const a = chip, s = await fetch(`/api/agents/${a}`).then(r => r.json());
+  // агенту с кривым agent.yaml панель отдаёт 500 без JSON — шторка остаётся пустой, причина — в подсказке чипа
+  if (a !== chip || !shown("agent")) return;
+  jobCard([["Название", `<button data-nick title="поменять">${esc(nick(a))} ✎︎</button>`], ["Модель", esc(named(s.model)) + (s.effort ? " · " + esc(s.effort) : "")],
+    ["Хранить разговоры", `<select data-keep=${s.retention_days} title="после последнего сообщения; ждущие вас не удаляются">${[...new Set([1, 3, 7, 14, 30, 45, 59, s.retention_days])].sort((a, b) => a - b).map(n => `<option value=${n}${n === s.retention_days ? " selected" : ""}>${days(n)}</option>`).join("")}</select>`],
+    ["Запуск", s.cron ? `<code>${esc(s.cron)}</code>` : s.mail.length ? `почта: ${esc(s.mail.join(", "))}` : s.resident ? "постоянный" : "по запросу"]],
+    s.schedule, s.last, s.work, LIST.defaults[a]?.now, "", s.stats);
+}
+$("dbody").onclick = async e => {
+  const a = e.target.closest("[data-id]"), b = e.target.closest("[data-a]"), k = job();
+  if (a) { e.preventDefault(); if (narrow()) $("dclose").click(); return open(+a.dataset.id); }  // на телефоне шторка закрыла бы разговор
+  if (e.target.closest("[data-wsyaml]")) return view("workspace.yaml");
+  if (e.target.closest("[data-nick]")) return setName();
+  const i = e.target.closest("[data-top]");
+  if (i) return setTop(i.dataset.top, i.dataset.old);
+  if (!b) return;
+  const act = b.dataset.a;
+  b.disabled = true; b.textContent = {run: "запускаю…", stop: "останавливаю…"}[act] || b.textContent;  // ответ на нажатие — сразу
+  if (act === "run") STARTS[k] = LAST;
+  await api(`/api/schedules/${k}`, {action: act}).catch(() => { delete STARTS[k]; alert("не получилось"); });
+  if (shown("agent")) loadAgent();
+  loadSys();
+};
+
+$("dbody").onchange = e => e.target.dataset.keep ? setKeep(e.target) : setMain(e.target.dataset.main, e.target.value).then(loadWs);
+
+// Расписания: у агентов — следующий запуск в строке; скрипты (purge) — своей строкой, карточка — что делает, пауза, запуск и последний итог.
+let fsys = null;
+async function loadSys() {
+  SYS = await fetch("/api/schedules").then(r => r.json());
+  drawList();
+  if (shown("sys")) loadJob();
+}
+function loadJob() {
+  const s = SYS.find(x => x.name === fsys); if (!s) return;
+  jobCard([["Запуск", `<code>${esc(s.cron)}</code>`]], s, s.last, null, null, `<p>${esc(s.about)}</p>`);
+}
+let tick = 0;
+setInterval(() => {
+  if (shown("agent")) loadAgent();
+  if (++tick % 12 === 0 || shown("sys")) { loadSys(); drawList(); }  // «5м» стареет и без событий
+}, 5000);
+
+// Лента держится низа, пока её не отлистали; вопрос, уехавший вверх, — строкой над ней (showPin из /md.js).
+function scrolled() {
+  const log = $("log");
+  if (!log.clientHeight) return;
+  $("down").hidden = stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  showPin(log, $("pin"));
+}
+const stay = () => { if (stick) $("log").scrollTop = $("log").scrollHeight; };
+$("log").onscroll = scrolled;
+$("down").onclick = () => { $("log").scrollTop = $("log").scrollHeight; };
+function add(items) {
+  for (const m of items) {
+    if (m.role === "user") {
+      const d = el("div", "msg user"); d.dataset.ts = m.ts || ""; d.innerHTML = `<div class=txt>${linkify(esc(m.text))}</div>`; $("msgs").append(d);
+      if (d.firstChild.scrollHeight > d.firstChild.clientHeight + 1) d.classList.add("more");
+    } else if (m.role === "line" || m.role === "note") {  // служебное: волна — ход разговора изменился, ↳ — подробность
+      const d = el("div", "msg note" + (m.role === "line" ? " swap" : ""), (m.role === "note" ? "↳ " : "") + m.text);
+      if (m.ts) d.dataset.ts = m.ts; $("msgs").append(d);
+    } else if (m.role === "prompt") {  // промпт агента и подряд идущие инструменты — свёрнуты
+      const d = el("details", "msg tool prompt"); d.dataset.ts = m.ts || ""; d.innerHTML = `<summary>промпт агента</summary>${linkify(esc(m.text))}`; $("msgs").append(d);
+    } else if (m.role === "tool") {  // шаг как в старой панели: значок, описание, длительность, по клику IN/OUT
+      const d = el("details", "tool step"); d.dataset.tid = m.id || ""; d.dataset.ts = m.ts || "";
+      const arg = m.full || m.text;
+      d.innerHTML = `<summary title="${esc(m.name)}"><b>${esc(m.icon)}</b>${m.desc ? `<span>${esc(m.desc)}</span>` : `<code>${esc(m.text)}</code>`}<u>…</u></summary>`
+        + (m.desc && m.desc === arg ? "" : `<div class=io><i>IN</i><pre>${linkify(esc(arg))}</pre></div>`)
+        + `<div class="io out" hidden><i>OUT</i><pre></pre></div>`;
+      $("msgs").append(d);
+    } else if (m.role === "result") {
+      const s = m.id && $("msgs").querySelector(`.step[data-tid="${CSS.escape(m.id)}"]`);
+      if (!s) continue;
+      const o = s.querySelector(".out");
+      o.hidden = !(m.text || m.err); o.classList.toggle("err", !!m.err); s.classList.toggle("bad", !!m.err);
+      if (m.diff) { o.hidden = false; o.lastChild.outerHTML = diffHTML(m.diff, narrow()); }  // Edit и Write — дифф правки
+      else o.lastChild.textContent = m.text;
+      if (m.ts && s.dataset.ts) s.querySelector("u").textContent = took(new Date(m.ts) - new Date(s.dataset.ts));
+    } else {  // md() и linkify() экранируют сами — /md.js из старой панели
+      const d = el("div", "msg assistant"); d.dataset.ts = m.ts || ""; d.innerHTML = `<div class=body>${md(m.text)}</div>`; $("msgs").append(d);
+    }
+    if (m.role === "agent") $("live").hidden = true;
+  }
+  turns();
+  stay(); scrolled();
+}
+// Строка итога под ходом, как в старой панели: от реплики человека до последнего ответа агента.
+const fmt = sec => { const s = Math.max(0, Math.round(sec));
+  return s < 3600 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : `${Math.floor(s / 3600)}ч ${Math.floor(s % 3600 / 60)}м`; };
+const took = ms => ms < 1000 ? "<1 с" : ms < 60000 ? Math.round(ms / 1000) + " с" : fmt(ms / 1000);
+// Ответ хода — отрисованным текстом, не markdown: звёздочки Telegram при вставке не понимает.
+// На телефоне — системное меню «поделиться» (там и Telegram, и «Скопировать»), иначе — в буфер.
+const SHARE = '<svg width="13" height="15" viewBox="0 0 12 14" fill="none" stroke="currentColor" stroke-width="1.1" ' +
+  'stroke-linecap="round" stroke-linejoin="round"><path d="M4 5H1.5v7.5h9V5H8M6 9V1M3.5 3.5 6 1l2.5 2.5"/></svg>';
+async function copy(text, btn) {  // в буфер; итог — на самой кнопке
+  btn.dataset.was ??= btn.innerHTML;
+  btn.textContent = await navigator.clipboard?.writeText(text).then(() => "✓", () => "✗") ?? "✗";
+  setTimeout(() => { btn.innerHTML = btn.dataset.was; }, 1200);
+}
+async function shareAnswer(msg, btn) {
+  const text = msg.querySelector(".body").innerText.trim();
+  if (navigator.share && matchMedia("(pointer: coarse)").matches) return navigator.share({text}).catch(() => {});
+  copy(text, btn);
+}
+function turns() {  // ход кончился, если за ответом агента нет шагов: пересчёт всех строк дёшев
+  $("msgs").querySelectorAll(".stat").forEach(e => e.remove());
+  let start = null, last = null;
+  const row = () => { if (start && last?.matches(".assistant")) {
+    const a = new Date(start.dataset.ts), b = new Date(last.dataset.ts);
+    const s = el("div", "msg note stat", `✓ ${fmt((b - a) / 1000)} · ${b.toTimeString().slice(0, 5)}`);
+    const btn = el("button", "share"); btn.type = "button"; btn.title = "копировать ответ"; btn.innerHTML = SHARE;
+    btn.onclick = () => shareAnswer(last, btn);
+    s.append(btn); last.after(s); } };
+  for (const e of [...$("msgs").children]) {
+    if (e.matches(".msg.user, .prompt, .note[data-ts]")) { row(); start = e.dataset.ts ? e : null; last = null; } else if (!e.matches(".note, .card")) last = e;
+  }
+  row();
+}
+$("log").onclick = e => {  // раскрывается обрезанное окошко IN/OUT или длинный промпт
+  const u = e.target.closest(".user.more, .user.open, .io.more, .io.open");
+  if (u && !e.target.closest("a") && !getSelection().toString()) u.classList.toggle("open");
+};
+$("log").addEventListener("toggle", e => {  // окошки размечены только в раскрытом шаге — тогда и меряем
+  if (!e.target.open || !e.target.classList?.contains("step")) return;
+  for (const io of e.target.querySelectorAll(".io:not([hidden]):not(.open)"))
+    io.classList.toggle("more", io.lastChild.scrollHeight > io.lastChild.clientHeight + 1);
+}, true);
+
+function cards() {  // карточка — под ходом, который её предложил: перед следующей репликой человека
+  if (document.activeElement.closest(".card")) return;  // правку карточки не затирать
+  $("msgs").querySelectorAll(".card").forEach(e => e.remove());
+  const said = [...$("msgs").querySelectorAll(".msg.user")];
+  for (const a of ACTS) $("msgs").insertBefore(card(a), said.find(e => new Date(e.dataset.ts) > new Date(a.created_at)) || null);
+  stay();
+}
+function card(a) {
+  const c = el("div", "msg card");
+  c.append(el("b", null, `Действие #${a.id}: ${a.summary}`), el("div", "note", a.label));
+  const p = a.payload, edit = {};
+  if (a.status === "pending" && a.tool === "send_mail") {
+    c.append(el("div", "note", `${p.account} → ${[].concat(p.to).join(", ")}`));
+    edit.subject = el("input"); edit.subject.value = p.subject || "";
+    edit.body = el("textarea"); edit.body.value = p.body || "";
+    c.append(edit.subject, edit.body);
+  } else c.append(el("div", null, p.text ? [p.why, p.text].filter(Boolean).join("\n\n") : JSON.stringify(p, null, 1)));
+  if (a.status === "pending") {
+    for (const [v, label] of [...(edit.body ? [["", "Сохранить"]] : []), ["approve", "Одобрить"], ["reject", "Отклонить"]]) {
+      const b = el("button", null, label);
+      b.onclick = async () => {
+        const body = v ? {verdict: v} : {};
+        for (const k in edit) body[k] = edit[k].value;
+        b.disabled = true; alert((await api(`/api/actions/${a.id}`, body)).note); b.blur();
+      };
+      c.append(b, document.createTextNode(" "));
+    }
+  }
+  return c;
+}
+
+let dtab = sessionStorage.getItem("dtab") || "info";
+function tab(t) {
+  if (t === "sys" && !scripts().length) t = "info";  // у этого воркспейса скриптов нет
+  dtab = t; sessionStorage.setItem("dtab", t);
+  for (const b of $("drawer").querySelectorAll("[data-tab]")) { b.classList.toggle("on", b.dataset.tab === t); if (b.parentNode.id === "prow") b.hidden = t === "sys"; }
+  if (t === "files") $("tagent").classList.add("on");
+  $("prow").hidden = t === "info"; $("tree").hidden = t !== "files"; $("dbody").hidden = t === "files";
+  $("dbody").replaceChildren(); $("tree").replaceChildren(); drawPick();
+  ({info: loadWs, agent: loadAgent, sys: loadJob, files: loadFiles})[t]();
+}
+$("frow").onclick = $("prow").onclick = e => { if (e.target.dataset.tab) tab(e.target.dataset.tab); };
+
+// Дерево: корни с ro (только чтение), папки, файлы. Правится всё, кроме /personal. Корень-файл — CLAUDE.md.
+let FILES = [];
+const DOTS = `<i role=button aria-label="действия">⋯</i>`;
+const unfold = new Map();  // папка → раскрыта; по умолчанию раскрыты корни, которые можно править
+const kb = n => n < 1024 ? `${n} Б` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} КБ` : `${(n / (1 << 20)).toFixed(1)} МБ`;
+const roOf = path => path === "workspace.yaml" ? false : FILES.find(f => "ro" in f && (path === f.path || path.startsWith(f.path + "/")))?.ro ?? true;
+const icon = n => /\.md$/i.test(n) ? "📝" : IMG.test(n) ? "🖼" : /\.pdf$/i.test(n) ? "📕" : /\.ya?ml$/i.test(n) ? "⚙️" : /\.py$/i.test(n) ? "🐍" : "📄";
+const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
+const fileApi = path => path === "workspace.yaml" ? `/api/workspaces/${ws}/file` : `/api/file/${chip}`;
+const fileUrl = (path, q = "") => `${fileApi(path)}?path=${encodeURIComponent(path)}${q}`;
+async function fop(body) {
+  const r = await fetch(fileApi(body.path), {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.note || r.status);
+  return d;
+}
+let asked = 0;
+async function loadFiles() {
+  const n = ++asked, open = [...unfold].filter(([, on]) => on).map(([path]) => ["open", path]);
+  const files = await fetch(`/api/files/${chip}?${new URLSearchParams(open)}`).then(r => r.json()), kids = {};
+  if (n !== asked) return;  // уже запрошен список новее
+  FILES = files;
+  for (const f of files) if (!("ro" in f)) (kids[f.path.slice(0, f.path.lastIndexOf("/"))] ??= []).push(f);
+  for (const k of Object.values(kids)) k.sort((a, b) => !!b.dir - !!a.dir);  // папки выше файлов, внутри — по имени
+  const rows = [], walk = (f, depth) => {
+    const root = "ro" in f, ro = roOf(f.path), open = unfold.get(f.path) ?? (root && !ro);
+    const name = f.path === "/CLAUDE.md" ? "CLAUDE.md" : root ? f.path : f.path.slice(f.path.lastIndexOf("/") + 1);
+    const b = el("button", f.dir ? "dir" : ""); b.dataset.path = f.path; b.style.setProperty("--d", depth);
+    b.classList.toggle("sel", f.path === vf?.path);
+    b.innerHTML = `<span>${f.dir ? (open ? "▾ 📁" : "▸ 📁") : icon(name)} ${esc(name)}${f.path === "/CLAUDE.md" ? "<small>воркспейса</small>" : ""}</span>` +
+      (f.dir ? "" : `<span class=size>${f.size ? kb(f.size) : "пусто"}</span>`) + (root && ro ? `<span class=size>🔒 только чтение</span>` : "") + DOTS;
+    rows.push(b);
+    if (f.dir && open) for (const k of kids[f.path] || []) walk(k, depth + 1);
+  };
+  const roots = files.filter(f => "ro" in f);
+  if (roots.length === 1 && roots[0].dir && !roots[0].ro) {  // воркспейс: один корень не сворачивается
+    const r = roots[0], b = el("button", "dir top"); b.dataset.path = r.path;
+    b.innerHTML = `<span>${esc(r.path)}</span>${DOTS}`;
+    rows.push(b);
+    for (const k of kids[r.path] || []) walk(k, 0);
+  } else roots.forEach(f => walk(f, 0));
+  $("tree").replaceChildren(...rows);
+}
+$("tree").onclick = e => {
+  const b = e.target.closest("[data-path]"), path = b?.dataset.path;
+  if (!b) return;
+  if (e.target.closest("i")) return fileMenu(path, e.target.getBoundingClientRect());
+  if (b.classList.contains("top")) return;
+  if (!b.classList.contains("dir")) return view(path);
+  unfold.set(path, !(unfold.get(path) ?? b.textContent.startsWith("▾"))); loadFiles();
+};
+// Меню файла по «⋯» в списке и в окне файла: путь — такой, каким его видит агент; корень не удаляется.
+function fileMenu(path, at) {
+  const m = $("fmenu"), f = FILES.find(f => f.path === path), ro = roOf(path), item = (op, t) => `<button data-op=${op}>${t}</button>`;
+  m.dataset.path = path;
+  m.innerHTML = `<div>${esc(path)}</div>` + item("copy", "Скопировать путь") +
+    (!f?.dir ? `<a data-op=dl href="${esc(fileUrl(path, "&raw=1&dl=1"))}">Скачать</a>` : ro ? "" : item("new", "Новый файл") + item("mkdir", "Новая папка")) +
+    (ro || !f || "ro" in f ? "" : item("rm", "Удалить"));
+  ($("view").open ? $("view") : document.body).append(m);  // под модальным окном меню вне его не нажимается
+  m.showPopover();
+  m.style.left = `${at.right - m.offsetWidth}px`;
+  m.style.top = `${Math.max(8, Math.min(at.bottom, innerHeight - m.offsetHeight - 8))}px`;
+}
+$("fmenu").onclick = async e => {
+  const m = $("fmenu"), op = e.target.dataset.op, path = m.dataset.path;
+  if (!op) return;
+  if (op === "dl") return m.hidePopover();
+  if (op === "copy") { await copy(path, e.target); return setTimeout(() => m.hidePopover(), 600); }
+  m.hidePopover();
+  try {
+    if (op === "rm") {
+      if (!confirm(`Удалить ${path} насовсем?`)) return;
+      await fop({op, path});
+      if (vf) { vf.dirty = false; closeView(); }  // удалён из своего окна
+    } else {
+      const name = prompt(op === "new" ? `Новый файл в ${path}` : `Новая папка в ${path}`)?.trim();
+      if (!name) return;
+      await fop({op, path: `${path}/${name}`}); unfold.set(path, true);
+      if (op === "new") view(`${path}/${name}`);
+    }
+  } catch (err) { alert(err.message); }
+  loadFiles();
+};
+
+// Окно файла поверх всего: картинка, PDF, текст с правкой; md — вёрстка или исходник.
+let vf = null;  // открытый файл: path, ro, version (null — обрезан или двоичный), dirty
+async function view(path) {
+  if (vf?.dirty && !confirm("Есть несохранённая правка. Открыть другой файл без неё?")) return;
+  const ro = roOf(path), kind = IMG.test(path) ? "img" : /\.pdf$/i.test(path) ? "pdf" : "text";
+  vf = {path, ro, version: null, dirty: false};
+  $("vname").textContent = path.slice(path.lastIndexOf("/") + 1); $("vnote").textContent = ""; $("vact").hidden = true;
+  if (!$("view").open) $("view").showModal();
+  for (const b of $("tree").querySelectorAll("[data-path]")) b.classList.toggle("sel", b.dataset.path === path);
+  if (kind !== "text") {
+    const m = el(kind === "img" ? "img" : "iframe"); m.src = fileUrl(path, `&raw=1&t=${Date.now()}`);
+    return $("vbody").replaceChildren(m);
+  }
+  $("vbody").replaceChildren(el("div", "note", "…"));
+  const r = await fetch(fileUrl(path)), text = await r.text();
+  if (vf?.path !== path) return;
+  if (!r.ok) return $("vbody").replaceChildren(el("div", "note", `не открылся: ${r.status}`));
+  if (r.headers.get("X-Binary")) return $("vbody").replaceChildren(el("div", "note", "Двоичный файл: просмотра нет, скачать — в меню ⋯."));
+  vf.version = r.headers.get("X-Version");
+  const ta = el("textarea"); ta.value = text; ta.spellcheck = false; ta.readOnly = ro || vf.version === null;
+  ta.oninput = () => { vf.dirty = true; $("vnote").textContent = ""; vact(); };
+  $("vbody").replaceChildren(ta, el("div", "body look"));
+  if (vf.version === null) $("vnote").textContent = "больше 500 КБ: только просмотр";
+  vmode(/\.md$/i.test(path) ? "look" : "src");
+}
+function vmode(m) {
+  const [ta, look] = $("vbody").children;
+  if (m === "look") look.innerHTML = md(ta.value);  // md() экранирует сам, как в ленте
+  look.hidden = m !== "look"; ta.hidden = m === "look";
+  vact();
+}
+// Кнопка окна одна: есть правка — сохранить; markdown без правки — между вёрсткой и исходником.
+function vact() {
+  const ta = $("vbody").querySelector("textarea"), t = ta.readOnly ? "" : vf.dirty ? "Сохранить" : !/\.md$/i.test(vf.path) ? "" : ta.hidden ? "Править" : "Просмотр";
+  $("vact").textContent = t; $("vact").hidden = !t;
+}
+$("vact").onclick = () => vf.dirty ? vsave() : vmode($("vbody").querySelector("textarea").hidden ? "src" : "look");
+$("vmenu").onclick = e => fileMenu(vf.path, e.target.getBoundingClientRect());
+async function vsave() {
+  if (!vf?.dirty) return;
+  try {
+    const d = await fop({op: "save", path: vf.path, text: $("vbody").querySelector("textarea").value, version: vf.version});
+    vf.version = d.version; vf.dirty = false; vact(); $("vnote").textContent = "сохранено";
+    loadFiles();
+    if (vf.path === "workspace.yaml") loadWs();
+  } catch (err) { $("vnote").textContent = `✗ ${err.message}`; }
+}
+function closeView() {
+  if (vf?.dirty && !confirm("Есть несохранённая правка. Закрыть без неё?")) return;
+  vf = null; $("view").close(); $("vbody").replaceChildren();  // PDF и картинка — из памяти
+  for (const b of $("tree").querySelectorAll(".sel")) b.classList.remove("sel");
+}
+$("vclose").onclick = closeView;
+$("view").oncancel = e => { e.preventDefault(); closeView(); };  // Esc
+// Свайп вправо на телефоне — кнопка ← верхнего экрана; сдвиг рисует браузер (::view-transition-old).
+let sw = null;
+addEventListener("touchstart", e => {
+  sw = narrow() && e.touches.length === 1 && e.target !== document.activeElement ? e.touches[0] : null;
+  for (let n = e.target; n; n = n.parentElement) if (n.scrollLeft > 0) sw = null;  // код и таблица листаются вбок сами
+}, {passive: true});
+addEventListener("touchend", e => {
+  const t = e.changedTouches[0], b = document.body.classList;
+  if (!sw || t.clientX - sw.clientX < 80 || t.clientX - sw.clientX < 2 * Math.abs(t.clientY - sw.clientY) || !getSelection().isCollapsed) return;
+  const back = $("view").open ? $("vclose") : !b.contains("rfolded") ? $("dclose") : b.contains("folded") ? $("back") : null;
+  if (back && document.startViewTransition && !vf?.dirty) document.startViewTransition(() => back.click()); else back?.click();
+});
+$("view").onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); vsave(); } };
+
+// Ждущие сообщения — полосой между лентой и полем, состав с сервера: переживает F5. Агент взял —
+// текст уходит отсюда и приходит в ленту из журнала. Перерисовка только по смене состава: не сбивать выделение.
+function drawQueue(texts) {
+  const q = $("queue"), j = JSON.stringify(texts);
+  if (q.dataset.j === j) return;
+  q.dataset.j = j; q.hidden = !texts.length;
+  q.replaceChildren(...texts.map(t => el("div", "msg user pending", t)));
+}
+function enqueue(text) {  // отправленное — в полосу сразу, не дожидаясь сервера
+  const q = $("queue"), d = el("div", "msg user pending", text);
+  q.append(d); q.hidden = false; delete q.dataset.j;
+  $("log").scrollTop = $("log").scrollHeight;
+  return d;
+}
+function drawTasks(types) {  // типы фоновых задач claude: всё, кроме команд, — агенты
+  const cmd = types.filter(t => t === "local_bash").length, ag = types.length - cmd;
+  $("tasks").textContent = [ag && `агенты ${ag}`, cmd && `команды ${cmd}`].filter(Boolean).join(" · ");
+}
+// Правка недописанного текста разговора k: пока ждали сервер, могли открыть другой.
+function edit(k, f) { if (k === key()) $("text").value = f($("text").value); else TEXTS[k] = f(TEXTS[k] || ""); }
+// Вложения: файл — в files/uploads/ воркспейса, путь, как его видит агент, — строкой в поле ввода.
+async function attach(files) {
+  const agent = cur ? LIST.threads.find(t => t.id === cur)?.agent : draft, k = key();
+  for (const f of files) {
+    const fd = new FormData(); fd.append("file", f);
+    const mark = `⏳ ${f.name}`; edit(k, v => (v.trimEnd() + "\n" + mark).trimStart());
+    const r = await fetch(`/api/upload?agent=${encodeURIComponent(agent)}`, {method: "POST", body: fd, headers: {"X-Upload": "1"}});
+    const path = r.ok ? (await r.json()).path : `✗ ${f.name}: ${r.status === 413 ? "больше 50 МБ" : r.status}`;
+    edit(k, v => v.replace(mark, path));
+  }
+  $("text").focus();
+}
+$("file").onchange = e => { attach([...e.target.files]); e.target.value = ""; };
+$("text").onpaste = e => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); attach(f); } };
+$("form").ondragover = e => e.preventDefault();
+$("form").ondrop = e => { e.preventDefault(); if (e.dataTransfer.files.length) attach([...e.dataTransfer.files]); };
+$("done").onclick = () => done(cur);
+$("stop").onclick = () => $("win").classList.add("stopping") || api(`/api/threads/${cur}/stop`, {});
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("text").value.trim(), k = key();
+  if (!text || !k) return;
+  $("text").value = $("text").placeholder = "";
+  const d = enqueue(text);
+  try {
+    const r = await api("/api/send", {...(cur ? {thread: cur} : {agent: draft}), text, ...opts()});
+    if (draft && draft === k) { open(r.thread); enqueue(text); }
+  } catch {
+    edit(k, v => (text + "\n" + v).trim());
+    d.remove(); $("queue").hidden = !$("queue").children.length;
+    alert("не отправилось");
+  }
+};
+// Модель и effort — как в панели ассистента: выбор свой у каждого разговора и идёт с каждым сообщением.
+// Не выбирали — модель агента из agent.yaml строкой каталога (алиас — свежая модель семейства) и его effort.
+const OPTS = store("opts", {}), opts = () => ({model: $("model").value, effort: $("effort").value});
+function fillOpts(t, def) {
+  const list = LIST.models || [], o = OPTS[t.id] || {};
+  const value = o.model || model(def.model)?.id || def.model || "";
+  $("model").innerHTML = (list.some(m => m.id === value) ? "" : `<option value="${esc(value)}">${esc(value)}</option>`) +
+    list.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+  $("model").value = value;
+  $("effort").value = o.effort || def.effort || "medium";
+}
+for (const k of ["model", "effort"])
+  $(k).onchange = () => { if (cur) { OPTS[cur] = opts(); localStorage.setItem("opts", JSON.stringify(OPTS)); } };
+// Enter — отправить, Shift+Enter — перенос; на тач-экране Enter — перенос. Подсказку (серое в пустом поле)
+// берёт Tab, на тач-экране — Enter: он приходит в beforeinput, keydown в Safari без имени клавиши.
+const TOUCH = matchMedia("(pointer: coarse)").matches;
+function takeHint(e) { const t = $("text"); if (!t.value && t.placeholder) { e.preventDefault(); t.value = t.placeholder; } }
+$("text").onkeydown = e => {
+  if (e.key === "Tab" && !e.shiftKey) takeHint(e);
+  if (e.key === "Enter" && !e.shiftKey && !TOUCH) { e.preventDefault(); $("form").requestSubmit(); }
+};
+$("text").onbeforeinput = e => { if (TOUCH && ["insertLineBreak", "insertParagraph"].includes(e.inputType)) takeHint(e); };
+connect();
+loadSys().then(() => sessionStorage.getItem("ropen") && wsDrawer());
+</script>
+</body>
+</html>

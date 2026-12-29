@@ -1,0 +1,8 @@
+# /workspace/files/gitconfig: ssh-адреса репо — через HTTPS, токен — из GITLAB_TOKEN в .env
+[url "https://GITLAB_HOST/"]
+	insteadOf = git@GITLAB_HOST:
+[credential "https://GITLAB_HOST"]
+	helper = "!f() { echo username=oauth2; echo \"password=$GITLAB_TOKEN\"; }; f"
+[user]
+	name = Имя Фамилия
+	email = почта@домен

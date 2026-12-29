@@ -1,0 +1,6 @@
+# строки в /workspace/.env воркспейса
+GIT_CONFIG_GLOBAL=/workspace/files/gitconfig
+GITLAB_TOKEN=
+# приватный индекс uv, ИМЯ — name индекса в pyproject.toml заглавными
+UV_INDEX_ИМЯ_USERNAME=
+UV_INDEX_ИМЯ_PASSWORD=

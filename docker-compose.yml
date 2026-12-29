@@ -1,0 +1,72 @@
+# BelkaBoxV2: оркестратор (DBOS + бот + панель), его Postgres и Incus с контейнерами агентов. Настройки — .env, запуск — README.md.
+# Вторая коробка — своя папка с .env и docker-compose.yml, который подключает этот файл: пути здесь — от неё.
+
+x-incus: &incus
+  HOST_DATA_ROOT: ${HOST_DATA_ROOT:?}
+  INCUS_PROJECT: ${INCUS_PROJECT:-belkabox}
+  INCUS_NETWORK: ${INCUS_NETWORK:-belkabox0}
+  INCUS_GATEWAY: ${INCUS_GATEWAY:-10.213.0.1}
+
+services:
+  orchestrator:
+    build: .
+    image: ghcr.io/mas-aleksey/belkabox:latest
+    container_name: ${INSTANCE_NAME:?}
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      <<: *incus
+      INCUS_URL: https://incus:8443
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?}@postgres:5432/postgres
+      WEB_PORT: "9317"
+      TZ: ${TZ:-UTC}
+      # Репозиторий заметок: deploy key с правом записи.
+      GIT_SSH_COMMAND: ssh -i /data/personal_key -o UserKnownHostsFile=/data/known_hosts -o StrictHostKeyChecking=accept-new
+    volumes:
+      - ${HOST_DATA_ROOT}/data:/data
+      # Воркспейсы: агенты, их состояние, files/ и CLAUDE.md. Оркестратор читает и создаёт
+      # каталоги, Incus монтирует те же пути хоста в LXC (src/agents.py).
+      - ${HOST_DATA_ROOT}/workspaces:/workspaces
+      # Клон репозитория заметок: пишет только notes.write, в LXC — папки на чтение.
+      - ${HOST_DATA_ROOT}/personal:/personal
+    # Пароля у панели нет: наружу — только через прокси со своим входом.
+    ports: ["127.0.0.1:${PANEL_PORT:-9320}:9317"]
+    depends_on:
+      postgres: {condition: service_started}
+      incus: {condition: service_healthy}
+    networks: [internal, sb_v2]
+
+  # Контейнеры агентов. privileged — иначе Incus не создаст их внутри себя; самим агентам этих прав не достаётся.
+  incus:
+    build: {context: ., dockerfile: incus/Dockerfile}
+    image: ghcr.io/mas-aleksey/belkabox-incus:latest
+    container_name: ${INSTANCE_NAME}-incus
+    restart: unless-stopped
+    init: true
+    privileged: true
+    stop_grace_period: 1m
+    environment: *incus
+    volumes:
+      - /dev:/dev
+      - ${HOST_DATA_ROOT}/incus:/var/lib/incus
+      # диски агентов Incus монтирует по тем же путям, что на хосте
+      - ${HOST_DATA_ROOT}:${HOST_DATA_ROOT}
+    # образ агента — последний шаг первого запуска
+    healthcheck: {test: incus image show agent-base --project default, start_period: 15m, start_interval: 5s}
+    networks: [sb_v2]
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: ${INSTANCE_NAME}-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ${HOST_DATA_ROOT}/pg:/var/lib/postgresql/data
+    networks: [internal]
+
+networks:
+  internal:
+    internal: true
+  sb_v2: {}
