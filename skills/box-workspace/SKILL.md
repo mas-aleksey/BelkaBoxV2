@@ -74,7 +74,7 @@ trigger: {cron: "0 10 * * *"}   # и/или mail: [ящик]; нет — тол�
 model: haiku                    # нет — defaults воркспейса, потом haiku
 effort: low
 limits: {max_turns: 30, timeout_sec: 900, memory_mb: 512}
-permissions: {}                 # инструменты: mail, calendar, telegram, pachca, paperless, notes, agents (can_ask), browser (allowed_domains)
+permissions: {}                 # инструменты: mail, calendar, telegram, pachca, paperless, notes, agents (can_ask), browser (allowed_domains или shared)
 repos: ro                       # нет — repos на запись
 retention_days: 14              # разговор без движения дольше — ночью удаляется
 ```
@@ -83,6 +83,8 @@ retention_days: 14              # разговор без движения до�
   агент не загрузится.
 - `browser: {allowed_domains: ["*.dhl.com"]}` — свой браузер агента, `*` — любые сайты. Входит в кабинеты
   человек: `<адрес панели>/<агент>/browser`. Без дела `idle_min` минут, по умолчанию 5, — засыпает, входы и вкладки сохраняются.
+  `browser: {shared: true}` — вместо своего мой браузер: человек входит один раз, но агенту открыты и все мои входы, и мои сайты.
+  Тому, кто читает чужие тексты и сам ходит по страницам, — свой. Скрипт открывает и закрывает только свою вкладку.
 - `telegram: {}`, `pachca: {}` — чаты человека, свой ключ на агента: `TELEGRAM_<АГЕНТ>_KEY`, `PACHCA_<АГЕНТ>_KEY`
   в `keys.env`, ставит человек. `paperless: {folders: ["Дом/*"]}` — документы этих папок, ключ `PAPERLESS_<АГЕНТ>_KEY`. `calendar: {accounts: [ящик], write: [ящик]}` — календарь ящика, `write` — без одобрения.
 - `propose_*` — карточка человеку: «Одобрить» или ответ «да» отправит показанный текст, другой ответ — правка.

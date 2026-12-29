@@ -2,7 +2,8 @@
 
 Контейнер появляется, когда агент пришёл по CDP (gateway.py) или человек открыл окно (web.py), и
 удаляется через permissions.browser.idle_min минут без подключений. Профиль — на диске workspaces/<ws>/browser/<агент>, агентам
-он не виден. Портов наружу у контейнера нет: до CDP и VNC — socat через exec Incus. Образ — browser/build.sh.
+он не виден. `shared: true` — вместо своего браузер главного агента воркспейса: его входы и домены.
+Портов наружу у контейнера нет: до CDP и VNC — socat через exec Incus. Образ — browser/build.sh.
 """
 
 import asyncio
@@ -46,6 +47,9 @@ async def ensure(agent: str) -> str:
 
     INC = INC or Incus()
     a = agents.load(agent)
+    if a["permissions"]["browser"].get("shared"):
+        agent = a["workspace"]  # имя главного
+        a = agents.load(agent)
     cfg = a["permissions"]["browser"]
     env = f'RULES="{rules(cfg.get("allowed_domains") or [])}"\nTZ={agents.TZ}\nBROWSER_LANG={LANG}\n'
     profile = agents.WS / a["workspace"] / "browser" / agent

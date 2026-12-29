@@ -27,7 +27,7 @@
     model: haiku             # самая новая haiku, claude-haiku-4-5 — закрепить; нет поля — defaults воркспейса, потом haiku
     limits: {max_turns: 30, timeout_sec: 900, memory_mb: 512}
     permissions: {}          # инструменты Gateway, см. gateway.py; notes — notes.py;
-                             # browser: {allowed_domains: ["*.dhl.com"]} — свой браузер, browser.py
+                             # browser: {allowed_domains: ["*.dhl.com"]} — свой браузер, {shared: true} — браузер главного, browser.py
     repos: ro                # /workspace/repos только на чтение; нет поля — на запись
     retention_days: 14       # разговор без движения дольше — ночью удаляется вместе с журналом
 """
@@ -272,6 +272,8 @@ def load(name: str) -> dict:
     perms = cfg.get("permissions") or {}
     if not isinstance(perms, dict) or not all(isinstance(v, dict) for v in perms.values()):
         raise ValueError(f"{src}: permissions — словарь разделов")
+    if (perms.get("browser") or {}).get("shared") and "browser" not in ((w["main"] or {}).get("permissions") or {}):
+        raise ValueError(f"{src}: browser.shared — а у главного агента {ws} браузера нет, его включает человек в workspace.yaml")
     try:
         dirs = notes.read_dirs(perms)
     except ValueError as e:

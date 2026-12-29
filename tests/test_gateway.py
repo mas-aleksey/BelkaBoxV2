@@ -9,6 +9,7 @@ from aiohttp import web
 import box
 from box import BOXES, GATEWAY, PANEL, agent, tool, until
 
+import agents
 import browser
 import gateway
 
@@ -16,7 +17,10 @@ DOMAINS = "permissions: {browser: {allowed_domains: [%s]}}\n"
 agent("w", "parcels", DOMAINS % "dhl.com, '*.dhl.com'")
 agent("w", "shop", DOMAINS % "'*'")
 agent("w", "bare")
-box.write("w/workspace.yaml", "title: W\n")
+agent("w", "guest", "permissions: {browser: {shared: true}}\n")
+box.write("w/workspace.yaml", "main: {permissions: {browser: {allowed_domains: [w.dev]}}}\n")
+agent("n", "alone", "permissions: {browser: {shared: true}}\n")
+box.write("n/workspace.yaml", "main: {}\n")
 
 # В «контейнере» нет systemd и socat: socat — настоящая труба до порта, systemctl только запоминает команду.
 for name, text in {"systemctl": 'echo "$*" >>"$(dirname "$0")/units"', "socat": '''exec python3 -c '
@@ -119,6 +123,11 @@ async def chromium():
         assert got == b"RFB 003.008\nhello" and 'RULES=""' in settings("shop")
         await view.close()
 
+        # shared — браузер главного: его контейнер, профиль и домены, своего нет.
+        guest = gateway.issue("guest", {"browser": {}})
+        assert (await get(guest))[0] == 200 and "EXCLUDE w.dev" in settings("w")
+        assert "browser-w" in BOXES and "browser-guest" not in BOXES and (agents.WS / "w/browser/w").is_dir()
+
         # Засыпает только тот, у кого нет подключений и вышел срок; конец прогона рвёт его подключение.
         browser.TTL["browser-parcels"] = 0
         await browser.sleep_idle()
@@ -132,6 +141,14 @@ async def chromium():
         assert (box.BIN / "units").read_text().split("\n")[-2] == "stop chromium"  # профиль дописан до удаления
 
 
+def shared():
+    try:
+        agents.load("alone")
+        raise AssertionError("общий браузер, а у главного его нет")
+    except ValueError as e:
+        assert "у главного" in str(e), e
+
+
 def domains():
     assert browser.rules(["*"]) == "" and browser.rules([]) == "MAP * ~NOTFOUND"
     try:
@@ -143,6 +160,7 @@ def domains():
 
 async def test():
     domains()
+    shared()
     await box.start()
     await protocol()
     await chromium()
