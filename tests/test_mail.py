@@ -202,6 +202,11 @@ async def waking():
     await api("POST", "/api/schedules/agent-a", json={"action": "resume"})
     await until(lambda: runs(4))
     await idle()
+    # Два нажатия «Запустить сейчас» — один прогон.
+    await asyncio.gather(*[api("POST", "/api/schedules/agent-a", json={"action": "run"}) for _ in range(2)])
+    await until(lambda: runs(5))
+    await idle()
+    assert await runs(5)
 
 
 async def keys():

@@ -658,7 +658,7 @@ async def mail_trigger(name: str, action: str) -> web.Response:
     if action != "run":
         await schedules.pause(agent, action == "pause")
     if action != "pause":  # «Включить» — сразу прогон: письма за паузу видны по курсору preflight
-        await flows.enqueue(agent, None)
+        await flows.enqueue(agent, None, once=action == "run")
     return web.json_response({"ok": True})
 
 
