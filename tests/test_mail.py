@@ -10,15 +10,15 @@ import box
 from box import CALLS, agent, api, idle, said, tool, until
 
 os.environ |= {"MAIL_GMAIL_USER": "me@gmail.com", "MAIL_GMAIL_PASS": "ab cd", "MAIL_ACME_USER": "me@acme.dev",
-               "MAIL_ACME_PASS": "x", "MAIL_ACME_IMAP": "mail.acme.dev"}
+               "MAIL_ACME_PASS": "x", "MAIL_ACME_IMAP": "mail.acme.dev", "MAIL_FORGED_USER": "me@forged.dev", "MAIL_FORGED_PASS": "x"}
 import actions  # noqa: E402
 import gateway  # noqa: E402
 from adapters import mail  # noqa: E402
 
 with open("/etc/hosts", "a") as f:
-    f.write("127.0.0.1 imap.gmail.com smtp.gmail.com mail.acme.dev smtp.acme.dev\n")
+    f.write("127.0.0.1 imap.forged.dev smtp.forged.dev\n")  # этих имён в сертификате нет: сервер подменили
 mail.watch.__defaults__ = (0.2,)  # опрос ящика — чаще, чем раз в 30 с
-PERMS = {"mail": {"accounts": ["gmail", "acme"], "read_folders": ["INBOX", "Входящие/*"], "send_to": ["*@mycompany.com"]}}
+PERMS = {"mail": {"accounts": ["gmail", "acme", "forged"], "read_folders": ["INBOX", "Входящие/*"], "send_to": ["*@mycompany.com"]}}
 agent("w", "a", "trigger: {mail: [gmail]}\n")
 box.write("w/workspace.yaml", "mail: [gmail, acme]\n")
 
@@ -159,6 +159,9 @@ async def reading(t):
     await refused(gateway.issue("a", {"mail": {"accounts": ["gmail"], "read_folders": ["*"]}}), "list_messages", account="acme")
     await refused(t, "list_messages", account="gmail", folder="paperless")
     await refused(wide, "read_message", account="gmail", folder="[Gmail]/Корзина", uidvalidity=7, uid=1)
+    # Сервер с чужим сертификатом пароля не получает.
+    await refused(t, "list_messages", "CERTIFICATE_VERIFY_FAILED", account="forged")
+    assert "me@forged.dev" not in str(LOGINS), LOGINS
 
 
 async def waking():
@@ -197,21 +200,21 @@ async def sending():
         t = gateway.issue("a", PERMS)
         await refused(t, "propose_send", account="acme", **{**letter, "to": "boss@mycompany.com, x@evil.com"})
         gateway.RUNS[req["env"]["MCP_TOKEN"]]["perms"] = PERMS
-        for account in ("acme", "gmail"):
+        for account in ("acme", "gmail", "forged"):
             await call(req["env"]["MCP_TOKEN"], "propose_send", account=account, **letter)
         return "готово"
     box.model = turn
     await api("POST", "/api/send", json={"agent": "a", "text": "отправь"})
     cards = lambda: [c for c in said() if "reply_markup" in c]
-    await until(lambda: len(cards()) == 2)
+    await until(lambda: len(cards()) == 3)
     ids = [r["id"] for r in await actions.q("SELECT id FROM pending_actions ORDER BY id")]
-    assert not SMTP and len(ids) == 2  # без человека ничего не уходит
+    assert not SMTP and len(ids) == 3  # без человека ничего не уходит
     # Правка в панели видна на карточке и уходит в письме.
     await api("POST", f"/api/actions/{ids[0]}", json={"subject": "Отчёт за декабрь"})
     assert "Отчёт за декабрь" in [c for c in CALLS if c["method"] == "editMessageText"][-1]["text"]
     for i in ids:
         await api("POST", f"/api/actions/{i}", json={"verdict": "approve"})
-    assert len(SMTP) == 2
+    assert len(SMTP) == 2, SMTP  # третье — серверу с чужим сертификатом: ни письма, ни пароля
     who, to, m = SMTP[0]
     assert (who, to) == (["me@acme.dev", "x"], ["Boss@MyCompany.com"]), SMTP[0]
     assert (m["Subject"], m["In-Reply-To"], m.get_content().strip()) == ("Отчёт за декабрь", "<1@x>", "тело"), m

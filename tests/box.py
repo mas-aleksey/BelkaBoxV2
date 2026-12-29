@@ -43,7 +43,8 @@ os.environ |= {
     "PAPERLESS_URL": NET + "/paperless", "TELEGRAM_URL": NET + "/telegram", "WHISPER_URL": NET + "/whisper", "WHISPER_API_KEY": "w"}
 for k, v in (("base", f"{NET}/bot{{token}}/{{method}}"), ("file", f"{NET}/file/{{path}}")):
     object.__setattr__(PRODUCTION, k, v)
-HOSTS = ("api.pachca.com", "www.google.com")  # адреса, зашитые в код: ведут на сервер NET, но по https
+HOSTS = ("api.pachca.com", "www.google.com",  # адреса, зашитые в код: ведут на сервер NET, но по https
+         "imap.gmail.com", "smtp.gmail.com", "mail.acme.dev", "smtp.acme.dev")  # почта — серверы в test_mail
 subprocess.run("openssl req -x509 -newkey rsa:2048 -nodes -keyout client.key -out client.crt -subj /CN=test -days 2 -addext "
                f"keyUsage=digitalSignature,keyCertSign -addext subjectAltName={','.join('DNS:' + h for h in HOSTS)} 2>/dev/null "
                f"&& cp client.crt server.crt && echo 127.0.0.1 {' '.join(HOSTS)} >>/etc/hosts", shell=True, check=True, cwd=TMP)

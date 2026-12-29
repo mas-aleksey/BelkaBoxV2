@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import smtplib
+import ssl
 import threading
 from collections import defaultdict
 from email import message_from_bytes, policy
@@ -26,6 +27,7 @@ import gateway
 from gateway import Denied, require
 
 log = logging.getLogger("mail")
+TLS = ssl.create_default_context()  # без него сертификат сервера не проверяется
 TIMEOUT = 15  # подвисший сервер не должен держать прогон
 LIMIT = 20
 
@@ -67,7 +69,7 @@ def quoted(s: str) -> str:
 
 def connect(account: str) -> imaplib.IMAP4_SSL:
     a = BOXES[account]
-    m = imaplib.IMAP4_SSL(a["imap"], timeout=TIMEOUT)
+    m = imaplib.IMAP4_SSL(a["imap"], ssl_context=TLS, timeout=TIMEOUT)
     m.login(a["user"], a["pass"])
     return m
 
@@ -290,7 +292,7 @@ def _send(p: dict) -> None:
         msg["In-Reply-To"] = msg["References"] = p["in_reply_to"]
     msg.set_content(p["body"])
     with smtplib.SMTP(a["smtp"], 587, timeout=TIMEOUT) as s:
-        s.starttls()
+        s.starttls(context=TLS)
         s.login(a["user"], a["pass"])
         s.send_message(msg)
     if "gmail" in a["smtp"]:  # gmail кладёт копию в «Отправленные» сам

@@ -220,7 +220,7 @@ async def route(agent: str, text: str, tid: int | None, m: Message) -> None:
 
     if live.is_chat(agents.load(agent)):
         tid = await live.send(agent, text, tid, m.message_id)
-        if ahead := len(live.queued(tid)):
+        if ahead := len(live.chat_of(tid).turns) - 1:  # последнее — само это сообщение
             await m.reply(f"⏳ в очереди, впереди {ahead}")
     else:
         await flows.enqueue(agent, text, tid, m.message_id, wf_id=f"tg-{m.chat.id}-{m.message_id}")

@@ -13,9 +13,14 @@ box.write("shop/workspace.yaml", "telegram: {chat_id: -100600}\nmain: {}\n")
 box.agent("shop", "seller")
 
 
-def model(r):
+WAIT = asyncio.Event()  # снят — модель думает
+WAIT.set()
+
+
+async def model(r):
     ASKED.append(r["text"].partition("\n\nПоследней строкой")[0])  # без хвоста про JSON-итог, он только у прогонов
     SESSION.append(r["session"])
+    await WAIT.wait()
     return ANSWER[0]
 
 
@@ -96,6 +101,18 @@ async def test():
         assert await asked() == text
     first, new, back, same = SESSION[-4:]
     assert first == back == same != new, SESSION[-4:]
+
+    # Очередь: первому сообщению ждать некого, второму — одного.
+    tell("/new")
+    await until(lambda: said(OWNER)[-1]["text"].startswith("Новая сессия"))
+    WAIT.clear()
+    queue = lambda: [m["text"] for m in said(OWNER) if "в очереди" in m["text"]]
+    tell("долгое")
+    assert await asked() == "долгое" and not queue(), queue()
+    tell("следом")
+    await until(queue)
+    WAIT.set()
+    assert await asked() == "следом" and queue() == ["⏳ в очереди, впереди 1"], queue()
 
     # Чужой — молча мимо; группа чужого воркспейса агента не видит; команды без агента.
     was = len(said())
