@@ -32,6 +32,8 @@ docker compose up -d      # панель — http://localhost:9320
 
 - Telegram, голосовые, почта, Paperless — переменные в `.env.example`.
 - Браузер агентам: `docker compose exec incus ./browser/build.sh`, затем `permissions.browser` в настройках агента.
+- Ассистенту — доступ к самой машине: свой образ `FROM` этой коробки с `claude` и нужными программами, а в `my.yml` —
+  `docker.sock` и папки сервису `orchestrator`. Тогда главный воркспейса с `admin: true` работает в контейнере панели.
 - VPN воркспейса — `vpn/build.sh`, порядок в начале файла.
 - Вторая коробка на той же машине — папка рядом со своим `.env` и `docker-compose.yml`. Из неё —
   `docker compose up -d`:

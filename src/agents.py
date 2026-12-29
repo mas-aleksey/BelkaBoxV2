@@ -60,7 +60,10 @@ POOL_HOST = urlsplit(POOL).hostname
 TZ = os.environ.get("TZ", "UTC")
 GATEWAY = os.environ.get("INCUS_GATEWAY", "")
 MCP_URL = f"http://{GATEWAY}:{gateway.PORT}/mcp"
-RESIDENT_MCP = f"http://orchestrator:{gateway.PORT}/mcp"
+# claude есть в образе самой коробки — главный admin-воркспейса работает рядом с оркестратором, а не в LXC, и видит
+# то, что compose смонтировал оркестратору, например docker.sock. В образе шаблона claude нет.
+RESIDENT = bool(shutil.which("claude"))
+RESIDENT_MCP = f"http://localhost:{gateway.PORT}/mcp"
 LIMITS = {"max_turns": 30, "timeout_sec": 900, "memory_mb": 512}
 RETENTION, CLAUDE_KEEP = 14, 60  # дней: по умолчанию; своя чистка claude — позже любой нашей
 # Скиллы коробки, главным: claude находит их по --add-dir /opt/box. У resident они в его образе.
@@ -189,8 +192,8 @@ def workspace(ws: str) -> dict:
         main: {model: sonnet, permissions: {agents: {can_ask: ["*"]}}}
                                       # главный агент — поля agent.yaml; нет ключа — главного нет.
                                       # Чат воркспейса, живые процессы в keep-<ws>, limits.memory_mb — на процесс
-        admin: true                   # только у ассистента: его главному — личка бота. Есть RESIDENT_TOKEN —
-                                      # он resident: свой контейнер с docker.sock, границы к нему не применяются
+        admin: true                   # только у ассистента: его главному — личка бота. Есть claude в образе
+                                      # коробки — он resident: работает рядом с оркестратором, без границ, см. RESIDENT
         access: work                  # доступ к модели ACCESS_WORK_* из .env коробки, см. access();
                                       # нет — доступ коробки ANTHROPIC_* и CLAUDE_CODE_OAUTH_TOKEN
         mail: [gmail, mailru]         # ящики: trigger.mail, permissions.mail.accounts и calendar агентов — из них
@@ -269,7 +272,7 @@ def load(name: str) -> dict:
         raise ValueError(f"{src}: {e}") from None
     repos = cfg.get("repos", "rw")
     dm = main and w["admin"]
-    resident = dm and bool(os.environ.get("RESIDENT_TOKEN"))
+    resident = dm and RESIDENT
     if repos not in ("rw", "ro"):
         raise ValueError(f"{src}: repos — rw или ro")
     if "workspace" in perms:
@@ -523,11 +526,11 @@ def plan(a: dict, acc: dict, token: str) -> dict:
     env = {k: v for k, v in own.items() if k not in MODEL_VARS} | env  # служебное — поверх, модель — только из доступа
     # Ретранслятор стоит на GATEWAY: имя нужно для SNI сертификата.
     files = {"/etc/hosts": ("127.0.0.1 localhost\n" + (f"{GATEWAY} {POOL_HOST}\n" if POOL else "")).encode()}
-    if a["resident"]:  # свой контейнер в sb_v2: пул и Gateway напрямую, /etc/hosts не нужен
+    if a["resident"]:  # рядом с оркестратором: Gateway на localhost
         env["MCP_URL"] = RESIDENT_MCP
     host = lambda p: f"workspaces/{p.relative_to(WS)}"  # путь для Incus: от HOST_DATA_ROOT
     disks = {f"/personal/{d}".rstrip("/"): (f"personal/{d}".rstrip("/"), True) for d in a["notes"]}
-    if a["resident"]:  # тома ассистента — в его compose
+    if a["resident"]:  # его тома — у оркестратора в compose
         disks = {}
     elif a["main"]:
         disks["/workspace"] = (host(wdir), False)  # вся рабочая папка: файлы, агенты, их состояние, .env

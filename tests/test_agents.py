@@ -15,11 +15,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 tmp = Path(tempfile.mkdtemp())
-os.environ.update(WORKSPACES_DIR=str(tmp / "ws"), ANTHROPIC_API_KEY="k", RESIDENT_TOKEN="r",
+os.environ.update(WORKSPACES_DIR=str(tmp / "ws"), ANTHROPIC_API_KEY="k",
                   POOL_RELAY="https://pool.example:8445",
                   ACCESS_OTHER_URL="https://pool.example:8443", ACCESS_OTHER_KEY="ko")
 import agents  # noqa: E402
 
+agents.RESIDENT = True  # claude в образе коробки
 agents.SKILLS = Path(__file__).parent.parent / "skills"  # в образе — /opt/box/.claude/skills
 
 calls, killed, timeouts = [], [], []
@@ -277,8 +278,8 @@ assert agents.plan(q, ACC, "t")["cwd"] == "/workspace"
 assert q["network"] is None and agents.plan(q, ACC, "t")["network"] is None  # нет ключа — общий мост
 assert list(agents.plan(q, ACC, "t")["files"]) == ["/etc/hosts"]  # ассистенту все скиллы — из его образа
 assert "--add-dir" in agents.plan(q, ACC, "t")["flags"]
-# Коробка без контейнера ассистента: личка его же, а сам он в LXC, как главный любого воркспейса.
-del os.environ["RESIDENT_TOKEN"]
+# В образе коробки нет claude: личка его же, а сам он в LXC, как главный любого воркспейса.
+agents.RESIDENT = False
 bad = tmp / "ws/adm/workspace.yaml"
 try:
     agents.load("adm")
@@ -288,7 +289,7 @@ except ValueError as e:
 bad.write_text("main: {}\nadmin: true\n")
 q = agents.load("adm")
 assert q["dm"] and not q["resident"] and list(agents.plan(q, ACC, "t")["disks"]) == ["/workspace"], q
-os.environ["RESIDENT_TOKEN"] = "r"
+agents.RESIDENT = True
 assert agents.load("adm")["dm"] and agents.load("adm")["resident"]
 # Имя главного фоновому не взять.
 agent("adm", "", ws="w")

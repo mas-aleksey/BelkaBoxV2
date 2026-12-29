@@ -3,7 +3,7 @@
 
 x-incus: &incus
   HOST_DATA_ROOT: ${HOST_DATA_ROOT:?}
-  INCUS_PROJECT: ${INCUS_PROJECT:-belkabox}
+  INCUS_PROJECT: ${INCUS_PROJECT:-$INSTANCE_NAME}
   INCUS_NETWORK: ${INCUS_NETWORK:-belkabox0}
   INCUS_GATEWAY: ${INCUS_GATEWAY:-10.213.0.1}
 
@@ -35,7 +35,7 @@ services:
     depends_on:
       postgres: {condition: service_started}
       incus: {condition: service_healthy}
-    networks: [internal, sb_v2]
+    networks: [internal, sb_v2, agents]
 
   # Контейнеры агентов. privileged — иначе Incus не создаст их внутри себя; самим агентам этих прав не достаётся.
   incus:
@@ -54,7 +54,7 @@ services:
       - ${HOST_DATA_ROOT}:${HOST_DATA_ROOT}
     # образ агента — последний шаг первого запуска
     healthcheck: {test: incus image show agent-base --project default, start_period: 15m, start_interval: 5s}
-    networks: [sb_v2]
+    networks: [agents]
 
   postgres:
     image: postgres:17-alpine
@@ -70,3 +70,5 @@ networks:
   internal:
     internal: true
   sb_v2: {}
+  # Агенты видят в докере только оркестратор: соседи из sb_v2 — в другой сети.
+  agents: {}

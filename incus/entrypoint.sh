@@ -14,6 +14,8 @@ lxcfs /var/lib/lxcfs &                         # агент видит свои 
 
 # Инструменты коробки (MCP) агенты берут на шлюзе своего моста.
 socat TCP-LISTEN:8446,fork,reuseaddr TCP:orchestrator:8446 &
+# Там же — свой шлюз к модели, если агентам он не виден (POOL_RELAY оркестратора).
+[ -z "${RELAY:-}" ] || socat TCP-LISTEN:8445,fork,reuseaddr "TCP:$RELAY" &
 
 mkdir -p /var/log/incus
 ( set -a; . /etc/default/incus; exec /usr/libexec/incus/incusd --group incus-admin ) &
