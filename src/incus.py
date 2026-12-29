@@ -85,17 +85,18 @@ class Incus:
 
     async def keep(self, agent: str, memory_mb: int, files: dict[str, bytes],
                    disks: dict[str, tuple[str, bool]] = {}, network: str | None = None,
-                   image: str = "agent-base", name: str = "") -> str:
+                   image: str = "agent-base", name: str = "", busy: bool = False) -> str:
         """Постоянный контейнер: чат-агента для его живых процессов (live.py) или браузера (browser.py). Создание и загрузка
         LXC — около 8 с, а ответа ждёт человек. Жив и собран с теми же памятью, дисками и образом —
-        тот же; иначе пересоздаётся. После рестарта хоста он остановлен — тоже пересоздаётся."""
+        тот же; иначе пересоздаётся. После рестарта хоста он остановлен — тоже пересоздаётся.
+        busy — в нём работают: живой не трогать, новый конфиг возьмёт первый запуск в тишине."""
         # Новая заготовка контейнер не меняет: в нём могут идти разговоры. Сменится с рестартом коробки.
         img = image if image.startswith("base-") else await self._print(image)
         sig = hashlib.sha256(json.dumps([memory_mb, disks, files, img, network], sort_keys=True, default=str).encode()).hexdigest()[:16]
         name = name or f"keep-{agent}"
         try:
             md = (await self._req("GET", f"/1.0/instances/{name}?recursion=1"))["metadata"]
-            if md["status"] == "Running" and md["config"].get("user.sig") == sig:
+            if md["status"] == "Running" and (busy or md["config"].get("user.sig") == sig):
                 return name
             await self.kill(name)
         except RuntimeError:  # нет такого
@@ -177,19 +178,25 @@ class Incus:
                 await self._req("POST", f"/1.0/instances/{name}/files", params={"path": d}, data=b"",
                                 headers={"X-Incus-type": "directory", "X-Incus-mode": "0755"})
             for path, data in files.items():
-                await self._req("POST", f"/1.0/instances/{name}/files", params={"path": path},
-                                data=data, headers={"X-Incus-type": "file", "X-Incus-mode": "0644"})
+                await self._put(name, path, data)
         except BaseException:
             await self.kill(name)
             raise
         return name
 
+    async def _put(self, name: str, path: str, data: bytes) -> None:
+        await self._req("POST", f"/1.0/instances/{name}/files", params={"path": path},
+                        data=data, headers={"X-Incus-type": "file", "X-Incus-mode": "0644"})
+
     async def exec(self, name: str, cmd: list[str], env: dict[str, str],
-                   timeout: float, cwd: str = "/agent") -> tuple[int, str, str]:
+                   timeout: float, cwd: str = "/agent", stdin: str = "") -> tuple[int, str, str]:
         """Команда в контейнере. Таймаут — TimeoutError, контейнер гасит вызывающий."""
-        # stdin закрыт явно: у exec без websocket он открыт, и `claude -p` ждёт его вечно.
+        # stdin задан всегда: у exec без websocket он открыт, и `claude -p` ждёт его вечно.
+        src = "/root/stdin" if stdin else "/dev/null"
+        if stdin:
+            await self._put(name, src, stdin.encode())
         op = await self._req("POST", f"/1.0/instances/{name}/exec", json={
-            "command": ["sh", "-c", 'exec "$@" </dev/null', "sh", *cmd], "environment": env, "cwd": cwd,
+            "command": ["sh", "-c", f'exec "$@" <{src}', "sh", *cmd], "environment": env, "cwd": cwd,
             "wait-for-websocket": False, "interactive": False, "record-output": True,
         })
         md = await self._wait(op, timeout)

@@ -26,6 +26,8 @@ CFG = {"main": True, "resident": False, "dm": False, "notes": [], "limits": {"ti
        "access": None, "model": "haiku", "effort": None, "workspace": "w", "permissions": {}, "prompt": "P",
        "state": Path("/nonexistent")}
 THREADS, DONE, PROCS, KEEPS = {}, [], [], []
+BUSY = []  # просили ли keep не трогать контейнер
+DOWN = []  # непустой — контейнер не поднимается
 FREE = [2048]  # свободно в keep-контейнере, МБ
 
 
@@ -86,8 +88,11 @@ class Proc:
 
 
 class Incus:
-    async def keep(self, agent, memory, files, disks, network=None, image="agent-base"):
+    async def keep(self, agent, memory, files, disks, network=None, image="agent-base", busy=False):
+        if DOWN:
+            raise RuntimeError(DOWN[0])
         KEEPS.append(memory)
+        BUSY.append(busy)
         return "keep-" + agent
 
     async def memory(self, name):
@@ -135,7 +140,7 @@ async def main():
     live.tidy("boss")  # warm_all ходит в базу — тут один tidy
     await until(lambda: len(PROCS) == 1)
     spare = PROCS[0]
-    assert KEEPS == [live.KEEP_MB], KEEPS
+    assert KEEPS == [live.KEEP_MB] and BUSY == [False], (KEEPS, BUSY)
 
     # Новый разговор — в запасной процесс; PROMPT.md только перед первым сообщением.
     tid = await live.send("boss", "привет", quiet=True, opts={"model": "haiku"})
@@ -226,6 +231,8 @@ async def main():
     chat.used -= live.IDLE_TTL + 1
     live.sweep()
     assert not live.evict("boss") and live.bind("boss", t2, chat.session, "новый конфиг") is chat
+    live.Chat("boss", None, None)  # рядом работа — контейнер под новым конфигом не пересоздаётся
+    await until(lambda: BUSY[-1])
     chat.used -= live.IDLE_TTL + 1
     proc.tasks()  # кончились: тишина считается заново, claude ещё продолжит
     await until(lambda: not live.tasks(t2))
@@ -278,6 +285,17 @@ async def main():
     await until(lambda: len(DONE) == 1)
     assert DONE[0][1]["status"] == "error" and "оборван" in DONE[0][1]["message"], DONE
     assert all(c.tid != t2 for c in live.POOL["boss"])
+
+    # Запасной не поднялся — новому разговору он не достаётся.
+    DONE.clear()
+    next(c for c in live.POOL["boss"] if c.tid is None).stop()
+    DOWN.append("Incus лежит")
+    live.tidy("boss")
+    await asyncio.sleep(0.01)
+    DOWN.clear()
+    await live.send("boss", "после сбоя")
+    await until(lambda: len(DONE) == 1)
+    assert DONE[0][1]["message"] == "ответ:е сбоя", DONE
 
     # Удалённый разговор — его процесс закрыт.
     live.drop(tid)

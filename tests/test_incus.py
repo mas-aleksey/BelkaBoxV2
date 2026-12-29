@@ -92,5 +92,50 @@ async def main():
     assert list(i.box) == ["base-w"]
 
 
+class Api(incus.Incus):
+    """keep и exec целиком; запросы к Incus записываются."""
+
+    def __init__(self):
+        self.sig, self.killed, self.sent = "", [], []
+
+    async def _req(self, method, path, **kw):
+        self.sent.append((path.rsplit("/", 1)[1], kw))
+        return {"metadata": {"status": "Running", "config": {"user.sig": self.sig}, "return": 0, "output": {}}}
+
+    async def _wait(self, d, timeout=None):
+        raise TimeoutError  # дальше запуска тесту не нужно
+
+    async def kill(self, name):
+        self.killed.append(name)
+
+    async def create(self, *a, name, sig, **kw):
+        self.sig = sig
+        return name
+
+
+async def boxes():
+    i, notes = Api(), {"/personal": ("personal", True)}
+    await i.keep("a", 1, {}, image="base-w")
+    i.killed.clear()
+    # Конфиг поменялся: пока в контейнере работают — тот же, затихло — новый.
+    assert await i.keep("a", 1, {}, notes, image="base-w", busy=True) == "keep-a" and not i.killed
+    await i.keep("a", 1, {}, notes, image="base-w")
+    assert i.killed == ["keep-a"]
+
+    # Запрос любой длины — файлом на stdin, не в argv; без него stdin закрыт.
+    async def run(**kw):
+        i.sent.clear()
+        try:
+            await i.exec("a", ["claude"], {}, 1, **kw)
+        except TimeoutError:
+            return i.sent
+    big = "я" * 200_000
+    (_, put), (_, ex) = await run(stdin=big)
+    assert put["data"] == big.encode() and ex["json"]["command"][2].endswith("<" + put["params"]["path"])
+    ((_, ex),) = await run()
+    assert ex["json"]["command"][2].endswith("</dev/null")
+
+
 asyncio.run(main())
+asyncio.run(boxes())
 print("ok")

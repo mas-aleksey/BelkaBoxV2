@@ -102,7 +102,8 @@ class Chat:
         else:
             INC = INC or Incus()
             async with LOCKS.setdefault(self.agent, asyncio.Lock()):
-                box = await INC.keep(self.agent, max(KEEP_MB, a["limits"]["memory_mb"]), p["files"], p["disks"], p["network"], p["image"])
+                busy = any(c.busy for c in POOL.get(self.agent, []) if c is not self)
+                box = await INC.keep(self.agent, max(KEEP_MB, a["limits"]["memory_mb"]), p["files"], p["disks"], p["network"], p["image"], busy=busy)
             used, total = await INC.memory(box)
             if total - used < SPARE_MB * 2**20:
                 evict(self.agent, self)
@@ -314,8 +315,8 @@ async def interrupt(tid: int) -> bool:
 
 def bind(agent: str, tid: int, session: str | None, sig: str) -> Chat:
     pool = POOL.setdefault(agent, [])
-    for c in [c for c in pool if c.tid is None and c.sig and c.sig != sig]:
-        c.stop()  # запасной со старым конфигом
+    for c in [c for c in pool if c.tid is None and (c.sig and c.sig != sig or c.ready.done() and c.ready.exception())]:
+        c.stop()  # запасной со старым конфигом или не поднялся
     chat = next((c for c in pool if c.tid == tid), None)
     if chat and chat.sig and chat.sig != sig and not chat.busy:
         chat.stop()  # agent.yaml или CLAUDE.md поменялись: тот же разговор в новом процессе

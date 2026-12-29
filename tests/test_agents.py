@@ -51,12 +51,12 @@ class FakeIncus:
         images.append(image)
         return "run-x"
 
-    async def exec(self, name, cmd, env, timeout, cwd):
+    async def exec(self, name, cmd, env, timeout, cwd, stdin=""):
         calls.append(cmd[0])
         cwds.append(cwd)
         if cmd[0] == "claude":
             cmds.append(cmd)
-            assert cmd[2].endswith(agents.RESULT)
+            assert stdin.endswith(agents.RESULT) and agents.RESULT not in cmd  # в argv длинный запрос не влезет
             mcp = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]["box"]
             token = mcp["headers"]["Authorization"].removeprefix("Bearer ")
             assert token == env["MCP_TOKEN"] and token in agents.gateway.RUNS

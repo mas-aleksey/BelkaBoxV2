@@ -99,7 +99,7 @@ def staff(ws: str) -> Path:
     return root(ws) / "staff"
 
 
-MAX_TEXT = 100_000  # CLAUDE.md и PROMPT.md уходят в argv claude: одна строка ядра — до 128 КиБ
+MAX_TEXT = 100_000  # CLAUDE.md уходит в argv claude: одна строка ядра — до 128 КиБ
 
 
 def inside(ws: str, p: Path) -> Path:
@@ -584,13 +584,13 @@ async def _run(name: str, a: dict, acc: dict, token: str, prompt: str | None, se
                     return {"skipped": True, "rc": rc, "err": err[-1500:]}
                 prompt += f"\n\nНовое по проверке preflight:\n{out}"
         prompt += RESULT  # и к ответу человека: агент снова решает, ждать ли его
-        cmd = ["claude", "-p", prompt, "--output-format", "json", *p["flags"]]
+        cmd = ["claude", "-p", "--output-format", "json", *p["flags"]]
         new = session or str(uuid.uuid4())  # номер до старта: оборванный по времени разговор можно продолжить
         cmd += ["--resume" if session else "--session-id", new]
         if begin:
             await begin(new)
         try:
-            rc, out, err = await inc.exec(box, cmd, env, left(deadline), p["cwd"])
+            rc, out, err = await inc.exec(box, cmd, env, left(deadline), p["cwd"], stdin=prompt)
         except TimeoutError:
             return {"status": "error", "summary": "timeout", "session": new,
                     "message": f"Прогон оборван по лимиту (timeout_sec {lim['timeout_sec']})."}
