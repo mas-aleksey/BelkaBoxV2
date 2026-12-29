@@ -30,6 +30,8 @@
                              # browser: {allowed_domains: ["*.dhl.com"]} — свой браузер, {shared: true} — браузер главного, browser.py
     repos: ro                # /workspace/repos только на чтение; нет поля — на запись
     retention_days: 14       # разговор без движения дольше — ночью удаляется вместе с журналом
+    parallel: 2              # до двух прогонов сразу, в одном разговоре — по одному; preflight отдаёт
+                             # JSON {ключ: текст}: новость по ключу идёт в разговор этого ключа, "" — в новый
 """
 
 import json
@@ -74,13 +76,15 @@ GIT_SAFE = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")  # имя агента — в именах контейнеров и расписаний
 LATIN = str.maketrans(dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",  # ъ и ь — пусто
                                "a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch  y  e yu ya".split(" "))))
+NEWS = "Новое по проверке preflight:"
 # Последней строкой ответа агент отдаёт итог; инструкция дописывается к любому PROMPT.md.
 RESULT = ('\n\nПоследней строкой ответа выведи JSON одной строкой: {"status": "ok" | '
           '"need_human" | "error", "title": "предмет и итог, до 40 знаков", "message": "текст для пользователя, пустая строка — писать нечего", "summary": '
           '"что проверено и сделано", "tags": ["метка"]}. need_human — только если без ответа '
           'человека работу не закончить; сделал и предлагаешь продолжить — ok. title — имя разговора в списке: '
           'номер тикета, MR или отправитель первым, потом чем кончилось. tags — '
-          'необязательные короткие метки итога для статистики, если промпт их задаёт.')
+          'необязательные короткие метки итога для статистики, если промпт их задаёт. Если промпт задаёт ключ '
+          'задачи разговора, добавь "key": новости preflight по этому ключу придут в этот разговор.')
 
 
 def root(ws: str) -> Path:
@@ -285,6 +289,9 @@ def load(name: str) -> dict:
         raise ValueError(f"{src}: repos — rw или ro")
     if "workspace" in perms:
         raise ValueError(f"{src}: инструменты workspace выдаёт main в workspace.yaml, не permissions")
+    parallel = cfg.get("parallel")
+    if parallel is not None and (main or not isinstance(parallel, int) or parallel < 1):
+        raise ValueError(f"{src}: parallel — целое больше нуля, у фонового агента")
     keep = cfg.get("retention_days", RETENTION)
     if not isinstance(keep, int) or not 0 < keep < CLAUDE_KEEP:
         raise ValueError(f"{src}: retention_days — целое от 1 до {CLAUDE_KEEP - 1}")
@@ -300,7 +307,7 @@ def load(name: str) -> dict:
             if not within(vals or [], pats):
                 raise ValueError(f"{src}: {what} {vals} шире воркспейса {ws}: {pats}")
     return {"title": str(cfg.get("title") or name), "model": cfg.get("model", "haiku"), "effort": cfg.get("effort"), "retention_days": keep,
-            "access": w["access"], "network": w["network"], "cron": (cfg.get("trigger") or {}).get("cron"),
+            "parallel": parallel, "access": w["access"], "network": w["network"], "cron": (cfg.get("trigger") or {}).get("cron"),
             "mail": mail, "dm": dm, "resident": resident, "workspace": ws, "main": main, "repos": repos,
             "limits": limits, "permissions": perms, "notes": dirs,
             "dir": home, "state": state, "prompt": prompt}
@@ -472,8 +479,9 @@ def parse(text: str) -> dict:
         r = json.loads(lines[-1])
         if isinstance(r, dict) and isinstance(r.get("message"), str) and r.get("status") in ("ok", "need_human", "error"):
             tags = r.get("tags") if isinstance(r.get("tags"), list) else []
+            key = r.get("key") if isinstance(r.get("key"), str) else ""
             return {"status": r["status"], "message": str(r["message"]), "summary": str(r.get("summary", "")),
-                    "tags": [str(t)[:40] for t in tags[:10]]}
+                    "tags": [str(t)[:40] for t in tags[:10]], **({"key": key.strip()[:100]} if key.strip() else {})}
     except (ValueError, IndexError):
         pass
     return {"status": "ok", "message": text.strip() or "(пустой ответ)", "summary": ""}
@@ -483,7 +491,8 @@ async def run(name: str, prompt: str | None, session: str | None,
               opts: dict | None = None, begin=None) -> dict:
     """Один прогон в LXC. prompt=None — запуск по триггеру: preflight, потом PROMPT.md.
 
-    Итог: {"skipped": True} — работы нет; иначе status, message, summary, session и
+    Итог: {"skipped": True} — работы нет; {"events": {ключ: текст}} — новости preflight параллельного агента,
+    модель не запускалась; иначе status, message, summary, session, key и
     actions — id действий, предложенных через Gateway. opts — model и effort из панели поверх agent.yaml.
     begin(session) — работа есть, модель сейчас запустится: разговор уже можно показать.
     """
@@ -502,7 +511,7 @@ async def run(name: str, prompt: str | None, session: str | None,
     finally:
         actions = gateway.revoke(token)
     if prompt is None:  # курсоры preflight: в силу, только если работа сделана
-        settle(a["state"], r.get("status") in ("ok", "need_human") or (r.get("skipped") and r["rc"] == 0))
+        settle(a["state"], r.get("status") in ("ok", "need_human") or "events" in r or (r.get("skipped") and r["rc"] == 0))
     return {**r, "actions": actions}
 
 
@@ -590,7 +599,9 @@ async def _run(name: str, a: dict, acc: dict, token: str, prompt: str | None, se
                 rc, out, err = await inc.exec(box, ["python3", "preflight.py"], env, left(deadline), p["cwd"])
                 if rc != 0 or not out.strip():
                     return {"skipped": True, "rc": rc, "err": err[-1500:]}
-                prompt += f"\n\nНовое по проверке preflight:\n{out}"
+                if a["parallel"]:  # новости разойдутся по разговорам, каждая — своим прогоном
+                    return events(out)
+                prompt += f"\n\n{NEWS}\n{out}"
         prompt += RESULT  # и к ответу человека: агент снова решает, ждать ли его
         cmd = ["claude", "-p", "--output-format", "json", *p["flags"]]
         new = session or str(uuid.uuid4())  # номер до старта: оборванный по времени разговор можно продолжить
@@ -612,6 +623,18 @@ async def _run(name: str, a: dict, acc: dict, token: str, prompt: str | None, se
         if box:
             await inc.kill(box)
         await inc.close()
+
+
+def events(out: str) -> dict:
+    """Вывод preflight параллельного агента: JSON {ключ: текст}. Другой — ошибка preflight, курсор не сдвигается."""
+    try:
+        ev = json.loads(out)
+    except ValueError:
+        ev = None
+    if not (isinstance(ev, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in ev.items())):
+        return {"skipped": True, "rc": 1, "err": f"preflight: у parallel вывод — JSON {{ключ: текст}}, а пришло: {out[:300]}"}
+    ev = {k.strip(): v for k, v in ev.items() if v.strip()}
+    return {"events": ev} if ev else {"skipped": True, "rc": 0, "err": ""}
 
 
 def outcome(res: dict, lim: dict) -> dict:

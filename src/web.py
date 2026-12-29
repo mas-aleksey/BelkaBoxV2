@@ -486,7 +486,7 @@ async def pump(r: web.StreamResponse, tid: int) -> None:
                 c = agents.load(name)
                 defaults[name] = {"title": c["title"], "model": c["model"], "effort": c["effort"], "workspace": ws, "chat": live.is_chat(c),
                                   "cron": c["cron"], "mail": bool(c["mail"]), "error": failing.get(f"agent-{name}"),
-                                  "now": flows.NOW.get(name), "today": today.get(f"agent-{name}", 0)}
+                                  "now": flows.now(name), "today": today.get(f"agent-{name}", 0)}
             except Exception as e:  # кривой agent.yaml одного агента — не повод ронять панель
                 defaults[name] = {"workspace": ws, "error": str(e)}
         spaces = {}
@@ -552,8 +552,8 @@ async def send(req: web.Request) -> web.Response:
     if live.is_chat(agents.load(name)):
         tid = await live.send(name, text, tid, quiet=True, opts=opts)
         return web.json_response({"ok": True, "thread": tid})
-    await flows.enqueue(name, text, tid, quiet=True, opts=opts)
-    return web.json_response({"ok": True})
+    tid = await flows.enqueue(name, text, tid, quiet=True, opts=opts)
+    return web.json_response({"ok": True, **({"thread": tid} if tid else {})})
 
 
 async def stop(req: web.Request) -> web.Response:
@@ -562,7 +562,7 @@ async def stop(req: web.Request) -> web.Response:
 
     if not (t := await threads.get(int(req.match_info["id"]))):
         raise web.HTTPNotFound()
-    return web.json_response({"ok": flows.stop(t["agent"]) or await live.interrupt(t["id"])})
+    return web.json_response({"ok": flows.stop(t["agent"], t["id"]) or await live.interrupt(t["id"])})
 
 
 UPLOAD_MAX = 50 * 2**20

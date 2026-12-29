@@ -255,7 +255,7 @@ async def stop(m: Message) -> None:
     else:
         t = await threads.find(m.message_thread_id or 0, r.message_id if r and r.message_id != m.message_thread_id else None,
                                mine(m.chat.id))
-    await m.reply("⏹ останавливаю" if t and (flows.stop(t["agent"]) or await live.interrupt(t["id"])) else "Нечего останавливать.")
+    await m.reply("⏹ останавливаю" if t and (flows.stop(t["agent"], t["id"]) or await live.interrupt(t["id"])) else "Нечего останавливать.")
 
 
 def assistant() -> str | None:

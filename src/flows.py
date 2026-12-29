@@ -1,7 +1,9 @@
 """Прогоны агентов: расписание или ответ человека → очередь → LXC → постоянная тема агента.
 
 Прогоны одного агента идут по одному (раздел очереди на агента): общий `/state` и сессии.
-Ответ человека — новый прогон с `--resume` той сессии, на чьё сообщение он ответил, а не
+У параллельного (`parallel` в agent.yaml) — своя очередь с этим пределом, раздел в ней — разговор:
+разговоры идут одновременно, в каждом ходы по одному. Его preflight — в общей очереди, по одному,
+и только раздаёт новости по разговорам ключей (spread). Ответ человека — новый прогон с `--resume` той сессии, на чьё сообщение он ответил, а не
 ожидание внутри workflow: ответить можно на любое старое сообщение темы. Сделанные шаги
 (прогон, сообщение) при рестарте не повторяются; прерванный прогон DBOS повторит целиком,
 его контейнер убирает agents.cleanup() на старте.
@@ -23,7 +25,8 @@ import threads
 
 log = logging.getLogger("flows")
 Q = None  # очередь живёт в базе DBOS: регистрируется после launch, init()
-# Идущие прогоны для панели: агент → stage (check — ищет работу, work — модель, stop, limit — ждёт лимит), since, thread.
+QUEUES: dict = {}  # параллельный агент → его очередь, queues()
+# Идущие прогоны для панели, по workflow: agent, stage (check — ищет работу, work — модель, stop, limit — ждёт лимит), since, thread.
 NOW: dict[str, dict] = {}
 TASKS: dict[str, asyncio.Task] = {}  # их задачи — для stop()
 HISTORY = timedelta(days=1)  # законченные запуски DBOS нужны только ей самой, а в них тексты писем и ответов
@@ -34,53 +37,79 @@ async def init() -> None:
     Q = await DBOS.register_queue_async("agents", partition_concurrency=1)
 
 
+async def queues() -> None:
+    """Очереди параллельных агентов по agent.yaml. Убрали parallel — очередь остаётся в базе и
+    дорабатывает своё, новые прогоны идут в общую."""
+    global QUEUES
+    QUEUES = {n: await DBOS.register_queue_async(f"agents-{n}", global_concurrency=c["parallel"], partition_concurrency=1)
+              for n, c in agents.configs().items() if c["parallel"]}
+
+
 async def enqueue(name: str, prompt: str | None, tid: int | None = None, reply_to: int | None = None,
                   quiet: bool = False, wf_id: str | None = None, sender: str | None = None,
-                  opts: dict | None = None, once: bool = False) -> None:
+                  opts: dict | None = None, once: bool = False, event: bool = False) -> int | None:
     """sender — имя агента, передавшего задачу через dispatch_agent; None — человек или триггер.
-    once — если такой прогон агента уже ждёт или идёт, второй не ставится."""
+    once — если такой прогон агента уже ждёт или идёт, второй не ставится. event — новость preflight.
+    Сообщение параллельному агенту без разговора заводит разговор сразу: он — раздел очереди. Внутри
+    workflow tid передавать готовым: запись в базу здесь — не шаг DBOS. Итог — разговор, если он уже есть."""
+    q, part = Q, name
+    if name in QUEUES and prompt is not None:
+        q, tid = QUEUES[name], tid or await threads.save(None, name, 0, None, "ok")
+        part = str(tid)
     dedup = {"deduplication_id": name, "duplication_policy": "return-existing"} if once else {}
-    with SetEnqueueOptions(queue_partition_key=name, **dedup), SetWorkflowID(wf_id) if wf_id else nullcontext():
-        await Q.enqueue_async(turn, name, prompt, tid, reply_to, quiet, sender, opts)
+    with SetEnqueueOptions(queue_partition_key=part, **dedup), SetWorkflowID(wf_id) if wf_id else nullcontext():
+        await q.enqueue_async(turn, name, prompt, tid, reply_to, quiet, sender, opts, event)
+    return tid
+
+
+def now(name: str) -> dict | None:
+    """Идущий прогон агента для его карточки; у параллельного — самый ранний, остальные видны по разговорам."""
+    return min((v for v in NOW.values() if v["agent"] == name), key=lambda v: v["since"], default=None)
 
 
 async def waiting() -> dict[int, list[str]]:
     """Сообщения фоновым агентам, до которых прогон ещё не дошёл: разговор → тексты, для панели."""
     out, running = {}, {r["id"] for r in await actions.q("SELECT id FROM threads WHERE status = 'running'")}
-    for w in await DBOS.list_queued_workflows_async(queue_name="agents", load_output=False):
+    names = ["agents", *(q.name for q in QUEUES.values())]
+    for w in await DBOS.list_queued_workflows_async(queue_name=names, load_output=False):
         _, text, tid, *_ = w.input["args"]
         if tid and text and (w.status == "ENQUEUED" or tid not in running):  # взят в работу, модель не запущена — ещё ждёт
             out.setdefault(tid, []).append(text)
     return out
 
 
-def stop(name: str) -> bool:
-    """Остановить прогон: контейнер убирает finally в agents._run, курсор preflight остаётся на месте."""
-    if not (task := TASKS.pop(name, None)):
-        return False
-    NOW[name]["stage"] = "stop"
-    return task.cancel()
+def stop(name: str, tid: int | None = None) -> bool:
+    """Остановить прогоны агента: контейнер убирает finally в agents._run, курсор preflight остаётся на месте.
+    tid — у параллельного агента только прогон этого разговора, у остальных прогон у агента один."""
+    hit = [k for k, v in NOW.items() if k in TASKS and v["agent"] == name
+           and (tid is None or name not in QUEUES or v["thread"] == tid)]
+    for k in hit:
+        NOW[k]["stage"] = "stop"
+        TASKS.pop(k).cancel()
+    return bool(hit)
 
 
 @DBOS.step()
 async def run(name: str, prompt: str | None, session: str | None, sender: str | None = None,
-              opts: dict | None = None, tid: int | None = None) -> dict:
-    started = datetime.now(UTC)
-    NOW[name] = {"stage": "check" if prompt is None else "work", "since": started, "thread": tid}
+              opts: dict | None = None, tid: int | None = None, event: bool = False) -> dict:
+    started, wf = datetime.now(UTC), DBOS.workflow_id
+    NOW[wf] = {"agent": name, "stage": "check" if prompt is None else "work", "since": started, "thread": tid}
 
     async def begin(session: str) -> None:  # разговор — в панели с начала прогона, а не с итога
         nonlocal tid
         tid = await threads.save(tid, name, 0, session, "running")
-        NOW[name] |= {"stage": "work", "thread": tid}
+        NOW[wf] |= {"stage": "work", "thread": tid}
 
     try:
+        if event:
+            prompt = f"{agents.NEWS}\n{prompt}"
         if prompt is not None and session is None:  # новый разговор: без PROMPT.md агент без инструкций
-            who = f"Задача от агента {sender}" if sender else "Сообщение человека"
-            prompt = f"{agents.load(name)['prompt']}\n\n{who}:\n{prompt}"
-        TASKS[name] = asyncio.ensure_future(agents.run(name, prompt, session, opts=opts, begin=begin))
-        r = await TASKS[name]
+            who = f"Задача от агента {sender}:\n" if sender else "" if event else "Сообщение человека:\n"
+            prompt = f"{agents.load(name)['prompt']}\n\n{who}{prompt}"
+        TASKS[wf] = asyncio.ensure_future(agents.run(name, prompt, session, opts=opts, begin=begin))
+        r = await TASKS[wf]
     except asyncio.CancelledError:
-        if name in TASKS:  # не stop(), а выключение коробки
+        if wf in TASKS:  # не stop(), а выключение коробки
             raise
         r = {"skipped": True, "stopped": True}
     except Exception as e:  # кривой agent.yaml, Incus, контейнер — та же ошибка хода: тема, панель, журнал
@@ -88,7 +117,7 @@ async def run(name: str, prompt: str | None, session: str | None, sender: str | 
         text = f"Прогон упал: {type(e).__name__}: {e}"[:1500]
         r = {"status": "error", "summary": text[:200], "message": text, "session": session, "actions": []}
     finally:
-        NOW.pop(name), TASKS.pop(name, None)
+        NOW.pop(wf), TASKS.pop(wf, None)
     return {**r, "started": started, "tid": tid}
 
 
@@ -120,8 +149,13 @@ async def get_session(tid: int) -> str | None:
 
 @DBOS.step()
 async def save(tid: int | None, name: str, thread: int, session: str | None, status: str,
-               error: str | None = None) -> int:
-    return await threads.save(tid, name, thread, session, status, error)
+               error: str | None = None, key: str | None = None) -> int:
+    return await threads.save(tid, name, thread, session, status, error, key)
+
+
+@DBOS.step()
+async def by_key(name: str, key: str) -> int | None:
+    return await threads.by_key(name, key)
 
 
 @DBOS.step()
@@ -158,16 +192,18 @@ async def scheduled(when: datetime, name: str) -> None:
 
 @DBOS.workflow()
 async def turn(name: str, prompt: str | None, tid: int | None, reply_to: int | None, quiet: bool,
-               sender: str | None = None, opts: dict | None = None) -> None:
+               sender: str | None = None, opts: dict | None = None, event: bool = False) -> None:
     """prompt None — прогон по триггеру, новый разговор; иначе ответ человека в разговор tid.
-    quiet — ответ из панели: человек читает его там, в тему уходят только карточки."""
+    quiet — ответ из панели: человек читает его там, в тему уходят только карточки.
+    event — новость preflight параллельного агента в разговор её ключа."""
     session = None
     if tid:
         session = await get_session(tid)
-        prompt = await take_edits(session, prompt)
-    trig = f"agent-{name}" if prompt is None else None  # прогон по триггеру — в журнал расписания
+        if not event:
+            prompt = await take_edits(session, prompt)
+    trig = f"agent-{name}" if prompt is None or event else None  # прогон по триггеру — в журнал расписания
     for _ in range(agents.RETRIES):
-        r = await run(name, prompt, session, sender, opts, tid)
+        r = await run(name, prompt, session, sender, opts, tid, event)
         tid = r["tid"]
         if not (r.get("closed") or r.get("limited")):
             break
@@ -176,9 +212,13 @@ async def turn(name: str, prompt: str | None, tid: int | None, reply_to: int | N
         log.info("%s: лимит, повтор через %s с", name, agents.PAUSE)
         if trig and r.get("closed"):
             await record(trig, r["started"], "skipped", f"лимит исчерпан: {r['closed']}"[:300])
-        NOW[name] = {"stage": "limit", "since": r["started"], "thread": tid}
+        NOW[DBOS.workflow_id] = {"agent": name, "stage": "limit", "since": r["started"], "thread": tid}
         await DBOS.sleep_async(r.get("retry") or agents.PAUSE)
-        NOW.pop(name)
+        NOW.pop(DBOS.workflow_id)
+    if "events" in r:
+        await spread(name, r["events"])
+        await record(trig, r["started"], "skipped", "preflight → " + ", ".join(k or "новый разговор" for k in r["events"]))
+        return
     if r.get("skipped"):
         if tid:  # остановлен или начинали до лимита, а после паузы работы уже нет
             await save(tid, name, 0, None, "ok")
@@ -199,11 +239,19 @@ async def turn(name: str, prompt: str | None, tid: int | None, reply_to: int | N
                      r.get("tags"))
 
 
+async def spread(name: str, events: dict[str, str]) -> None:
+    """Новости preflight параллельного агента — каждая в разговор своего ключа, ключ без разговора и "" — в новый."""
+    for key, text in events.items():
+        tid = key and await by_key(name, key) or await save(None, name, 0, None, "ok", None, key or None)
+        await enqueue(name, text, tid, event=True)
+
+
 async def deliver(tid: int | None, name: str, r: dict, reply_to: int | None, quiet: bool) -> int:
     """Итог — в разговор, тему и карточки: и прогона (turn), и хода живого процесса (live.py) — вне workflow шаги
-    DBOS работают как обычные функции."""
+    DBOS работают как обычные функции. key итога закрепляет за разговором его задачу."""
     thread = await topic(name)
-    tid = await save(tid, name, thread, r["session"], r["status"], r["message"] if r["status"] == "error" else None)
+    tid = await save(tid, name, thread, r["session"], r["status"], r["message"] if r["status"] == "error" else None,
+                     r.get("key"))
     if r["message"] and not quiet and thread:
         await post(tid, name, thread, r["message"], reply_to)
     await cards(tid, name, thread, r)
@@ -215,7 +263,8 @@ MAIL: dict[tuple[str, mail.Box], asyncio.Task] = {}  # опрос ящиков: 
 
 
 async def reload() -> None:
-    """Настройки агентов и ключи с диска — в расписания и опрос почты: на старте и после правки."""
+    """Настройки агентов и ключи с диска — в очереди, расписания и опрос почты: на старте и после правки."""
+    await queues()
     schedule_all()
     await watch_all()
 

@@ -203,7 +203,7 @@ async def queue():
     was = len(await journal("echo"))
     await trigger("echo")
     await gate.asked.wait()
-    now = flows.NOW["echo"]
+    now = flows.now("echo")
     assert now["stage"] == "work" and (await threads.get(now["thread"]))["status"] == "running", now
     n = len(ASKED)
     for text in ("раз", "два"):
@@ -230,7 +230,7 @@ async def queue():
         was, posts = len(await journal("echo")), len(said())
         await trigger("echo")
         await gate.asked.wait()
-        t = await threads.get(flows.NOW["echo"]["thread"])
+        t = await threads.get(flows.now("echo")["thread"])
         await how(t)
         r = (await until(lambda: enough("echo", was + 1)))[-1]
         assert (r["status"], r["text"], r["tags"]) == ("ok", "остановлен человеком", ["остановлен"]) and not leftovers(), r
@@ -265,6 +265,89 @@ async def delegation():
     token = gateway.issue("echo", agents.perms_of(agents.load("echo")))
     assert (await tool(token, "ws_runs"))[0] and (await tool(token, "dispatch_agent", agent="job", task="x"))[0]
     gateway.revoke(token)
+
+
+async def parallel():
+    """Разговоры параллельного агента идут одновременно, ходы в одном разговоре — по очереди."""
+    agent("w", "par", CRON + "parallel: 2\n", "Веди тикет", """
+import pathlib
+pathlib.Path("/state/cursor.next").write_text("принят")
+print(pathlib.Path("/workspace/files/news").read_text())
+""")
+    await flows.reload()
+    cursor = STATES / "par/cursor"
+
+    async def news(text):
+        write("w/workspace/files/news", text)
+        return await run("par")
+
+    async def gates():
+        two = [Gate(), Gate()]
+        ANSWERS.extend(two)
+        return two
+    # Не JSON — ошибка preflight, курсор стоит; пустые новости — работы нет.
+    r = await news("K1 a")
+    assert r["status"] == "error" and "JSON" in r["text"] and not cursor.exists(), r
+    r = await news('{"K1": " "}')
+    assert (r["status"], r["text"]) == ("skipped", "preflight: работы нет"), r
+
+    # Новость — в разговор своего ключа, "" — в новый; сразу не больше двух, третий ждёт.
+    n, two = len(ASKED), await gates()
+    r = await news('{"K1": "a", "K2": "b", "": "c"}')
+    assert (r["status"], r["text"]) == ("skipped", "preflight → K1, K2, новый разговор") and cursor.read_text() == "принят", r
+    for g in two:
+        await g.asked.wait()
+    await asyncio.sleep(1.5)
+    assert len(ASKED) == n + 2 and len(flows.NOW) == 2, flows.NOW
+    for g in two:
+        g.go.set()
+    await until(lambda: len(ASKED) == n + 3)
+    await idle()
+    starts = sorted(a["text"].split("\n\nПоследней")[0] for a in ASKED[n:])
+    assert starts == [f"Веди тикет\n\n{agents.NEWS}\n{x}" for x in "abc"], starts
+    k1, k2 = [await threads.by_key("par", k) for k in ("K1", "K2")]
+    assert k1 and k2 and k1 != k2
+
+    # Следующая новость и ответ человека — в ту же сессию по очереди; новый разговор берёт ключ из итога и не ждёт.
+    n, gate = len(ASKED), Gate()
+    ANSWERS.append(gate)
+    await news('{"K1": "d"}')
+    await gate.asked.wait()
+    await api("POST", "/api/send", json={"thread": k1, "text": "ок"})
+    ANSWERS.append('{"status": "ok", "message": "взял", "summary": "", "key": " K4 "}')
+    new = (await api("POST", "/api/send", json={"agent": "par", "text": "возьми K4"}))["thread"]
+    await until(lambda: threads.by_key("par", "K4"))
+    assert await threads.by_key("par", "K4") == new and len(ASKED) == n + 2 and await flows.waiting() == {k1: ["ок"]}
+    gate.go.set()
+    await until(lambda: len(ASKED) == n + 3)
+    await idle()
+    session = (await threads.get(k1))["session"]
+    assert ASKED[-1]["text"].startswith("ок\n") and [flag(ASKED[i], "--resume") for i in (n, -1)] == [session] * 2, ASKED[-1]
+
+    # «Остановить» в разговоре — только его прогон.
+    two = await gates()
+    for t in (k1, k2):
+        await api("POST", "/api/send", json={"thread": t, "text": "x"})
+    for g in two:
+        await g.asked.wait()
+    assert await api("POST", f"/api/threads/{k1}/stop") == {"ok": True}
+    await until(lambda: len(flows.NOW) == 1)
+    assert flows.now("par")["thread"] == k2, flows.NOW
+    assert await api("POST", f"/api/threads/{k2}/stop") == {"ok": True}
+    await idle()
+
+    # Ключ — у последнего назвавшего.
+    await threads.save(k2, "par", 0, None, "ok", None, "K1")
+    assert await threads.by_key("par", "K1") == k2 and (await threads.get(k1))["key"] is None
+    write("w/workspace/staff/agents/par/agent.yaml", "parallel: 0\n")
+    try:
+        agents.load("par")
+    except ValueError as e:
+        assert "parallel" in str(e)
+    else:
+        raise AssertionError("parallel: 0 принят")
+    shutil.rmtree(WS / "w/workspace/staff/agents/par")
+    await flows.reload()
 
 
 async def timetable():
@@ -338,7 +421,7 @@ async def test():
         BOXES[n] = {"status": "Running", "config": {}, "devices": {}, "ephemeral": True, "procs": []}
     await box.start()
     assert "run-echo-1" not in BOXES and "foreign" in BOXES and (await threads.get(dead))["status"] == "ok"
-    for part in (cursors, limits, surroundings, queue, delegation, timetable, cleaning):
+    for part in (cursors, limits, surroundings, queue, delegation, parallel, timetable, cleaning):
         await part()
         print(part.__name__, flush=True)
 

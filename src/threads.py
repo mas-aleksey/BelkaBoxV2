@@ -3,6 +3,7 @@
 Тема у агента одна (`topics`). Разговор — строка `threads` на сессию: прогон по расписанию
 начинает новый, ответ человека продолжает тот, на чьё сообщение он ответил реплаем; без
 реплая — последний в теме. `msg_ids` — сообщения темы этого разговора, свои и человека.
+`key` — ключ задачи разговора (номер тикета) у параллельного агента: один разговор на ключ.
 """
 
 from actions import q
@@ -21,6 +22,8 @@ SCHEMA = [
     "CREATE INDEX IF NOT EXISTS threads_msgs ON threads USING gin (msg_ids)",
     "ALTER TABLE threads ADD COLUMN IF NOT EXISTS error text",  # текст ошибки последнего хода, для панели
     "ALTER TABLE threads ADD COLUMN IF NOT EXISTS title text",  # имя от человека или web.name_chats; пусто — web.title
+    "ALTER TABLE threads ADD COLUMN IF NOT EXISTS key text",
+    "CREATE UNIQUE INDEX IF NOT EXISTS threads_key ON threads (agent, key)",
 ]
 
 
@@ -40,15 +43,22 @@ async def set_topic(agent: str, thread: int) -> None:
 
 
 async def save(tid: int | None, agent: str, thread: int, session: str | None, status: str,
-               error: str | None = None) -> int:
-    """error — текст ошибки хода; любой следующий save его стирает."""
+               error: str | None = None, key: str | None = None) -> int:
+    """error — текст ошибки хода; любой следующий save его стирает. key переходит к этому разговору."""
+    if key:
+        await q("UPDATE threads SET key = NULL WHERE agent = %s AND key = %s AND id <> %s", agent, key, tid or 0)
     if tid:
         await q("UPDATE threads SET session = coalesce(%s, session), status = %s, error = %s, updated_at = now(), "
-                "thread_id = CASE WHEN thread_id = 0 THEN %s ELSE thread_id END "
-                "WHERE id = %s", session, status, error, thread, tid)
+                "thread_id = CASE WHEN thread_id = 0 THEN %s ELSE thread_id END, key = coalesce(%s, key) "
+                "WHERE id = %s", session, status, error, thread, key, tid)
         return tid
-    return (await q("INSERT INTO threads (agent, thread_id, session, status, error) VALUES (%s, %s, %s, %s, %s) "
-                    "RETURNING id", agent, thread, session, status, error))[0]["id"]
+    return (await q("INSERT INTO threads (agent, thread_id, session, status, error, key) VALUES (%s, %s, %s, %s, %s, %s) "
+                    "RETURNING id", agent, thread, session, status, error, key))[0]["id"]
+
+
+async def by_key(agent: str, key: str) -> int | None:
+    rows = await q("SELECT id FROM threads WHERE agent = %s AND key = %s", agent, key)
+    return rows[0]["id"] if rows else None
 
 
 async def delete(where: str, *args) -> list[dict]:

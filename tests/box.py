@@ -463,7 +463,8 @@ async def idle() -> None:
     import flows
 
     async def quiet():
-        return not flows.NOW and not await flows.DBOS.list_queued_workflows_async(queue_name="agents")
+        return not flows.NOW and not await flows.DBOS.list_queued_workflows_async(
+            queue_name=["agents", *(q.name for q in flows.QUEUES.values())])
     await until(quiet)
 
 
