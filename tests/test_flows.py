@@ -1,353 +1,345 @@
-"""Постоянная тема агента без сети: прогон → тема → ответ реплаем → та же сессия.
-
-Запуск: python3 tests/test_flows.py. DBOS на SQLite; claude, Telegram и таблицы threads — фейки.
-"""
+"""Прогоны фоновых агентов на всей коробке: preflight и курсор, итог, лимиты, диски и окружение, очередь и остановка,
+передача задач, расписания, рестарт, ночная очистка."""
 
 import asyncio
+import json
 import os
-import sys
-import tempfile
-from datetime import datetime, timedelta
-from pathlib import Path
-from types import SimpleNamespace
+import shutil
+import time
+from datetime import timedelta
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-os.environ.setdefault("TG_CHAT_ID", "-100")
+import box
+from box import BOXES, GROUP, LIMITS, MADE, WS, agent, api, idle, said, tell, tool, until, write
 
-from dbos import DBOS  # noqa: E402
+import actions
+import agents
+import flows
+import gateway
+import schedules
+import threads
 
-import actions  # noqa: E402
-import agents  # noqa: E402
-import flows  # noqa: E402
-import schedules  # noqa: E402
-import tg  # noqa: E402
-import threads  # noqa: E402
+agents.PAUSE, agents.LIMITS_TTL = 1, 0  # между повторами после 429 — секунда, лимиты спрашивать каждый раз
+CRON = 'trigger: {cron: "0 9 1 1 *"}\n'
+STATES = WS / "w/workspace/staff/states"
+CURSOR = STATES / "job/cursor"
 
-LOG: list[str] = []
-RUNS: list[tuple] = []
-TOPICS: dict = {}
-THREADS: dict = {}
-busy = set()
+agent("w", "job", CRON + "limits: {max_turns: 3, timeout_sec: 4}\n", "Разбери почту", """
+import pathlib, sys
+state, new = pathlib.Path("/state/cursor"), pathlib.Path("/workspace/files/inbox").read_text()
+if new == "сбой":
+    sys.exit("ящик не открылся")
+if state.with_name("cursor.next").exists():
+    sys.exit("курсор упавшего прогона")
+state.with_name("cursor.next").write_text(new)
+if not state.exists() or state.read_text() != new:
+    print(new)
+""")
+agent("w", "probe", CRON + "repos: ro\n", "Осмотрись", """
+import json, os, pathlib, sys
+def can(d):
+    try:
+        pathlib.Path(d, "probe").write_text("x")
+        return True
+    except OSError:
+        return False
+print(json.dumps({"write": [d for d in ("/agent", "/state", "/workspace/files", "/workspace/repos") if can(d)],
+                  "env": dict(os.environ), "setup": pathlib.Path("/root/made").exists(), "yaml": pathlib.Path("/workspace.yaml").exists()}))
+""")
+agent("w", "echo", CRON, "Инструкция echo")
+write("w/workspace.yaml", "main: {permissions: {agents: {can_ask: ['*']}}}\nnetwork: incusbr-w\n")
+write("w/workspace/CLAUDE.md", "Заказчик — W.\n")
+write("w/workspace/.env", "# c\nA=ws\nB='ws'\nMCP_URL=x\nANTHROPIC_API_KEY=чужой\n")
+write("w/workspace/staff/agents/probe/.env", 'export B="agent"\n')
+write("w/workspace/repos/r/f", "")
+write("w/workspace/setup.sh", "touch /root/made\n")
+write("other/workspace.yaml", "main: {}\n")
+write("other/workspace/setup.sh", "echo нет такого пакета >&2; exit 3\n")
+agent("other", "stranger")
 
-
-async def fake_run(name, prompt, session, opts=None, begin=None):
-    if name in busy:
-        LOG.append("overlap")  # assert в шаге уронил бы только workflow
-    busy.add(name)
-    await asyncio.sleep(0.3)
-    busy.discard(name)
-    LOG.append(f"run {name} {prompt} {session}" + (f" {opts}" if opts else ""))
-    msg = "" if prompt == "тихо" else f"echo:{prompt}"
-    return {"status": "ok", "message": msg, "summary": "", "session": session or f"s{len(LOG)}"}
-
-
-async def fake_open_topic(name):
-    LOG.append(f"topic {name}")
-    return 7
-
-
-async def fake_post(agent, thread, text, reply_to=None):
-    LOG.append(f"post {thread} {text} {reply_to}")
-    return [100 + len(LOG)]
-
-
-async def set_topic(a, t):
-    TOPICS[a] = t
-
-
-async def save(tid, agent, thread, session, status, error=None):
-    tid = tid or len(THREADS) + 1
-    THREADS.setdefault(tid, {"msg_ids": []}).update(session=session, agent=agent, status=status, error=error)
-    return tid
-
-
-async def add_msgs(tid, ids):
-    THREADS[tid]["msg_ids"] += ids
+ASKED: list[dict] = []
+ANSWERS: list = []  # ответы по порядку; кончились — «ответ». Функция получает запрос
 
 
-async def get(tid):
-    return THREADS.get(tid)
+def model(req):
+    ASKED.append(req)
+    a = ANSWERS.pop(0) if ANSWERS else "ответ"
+    return a(req) if callable(a) else a
 
 
-async def no_actions(ids, thread, session):
-    return []
+def flag(req, name):
+    return req["argv"][req["argv"].index(name) + 1] if name in req["argv"] else None
 
 
-async def same(session, text):
-    return text
+async def journal(name):
+    return await actions.q("SELECT * FROM runs WHERE name = %s ORDER BY id", f"agent-{name}")
 
 
-agents.run, tg.open_topic, tg.post = fake_run, fake_open_topic, fake_post
-tg.bot = True
-threads.topic, threads.set_topic, threads.save = lambda a: asyncio.sleep(0, TOPICS.get(a)), set_topic, save
-threads.add_msgs, threads.get = add_msgs, get
-actions.attach, actions.take_edits = no_actions, same  # pending_actions — в test_actions
-agents.load = lambda n: {"dm": n == "asst", "prompt": "P"}
-tg.chat_of = lambda n: 0 if n == "lone" else -100
-tg.OWNER = 42
-schedules.add = lambda name, started, status, text, thread=None, tags=None: asyncio.sleep(0, RUNS.append((name, status, text, thread)))
+async def trigger(name):
+    await api("POST", f"/api/schedules/agent-{name}", json={"action": "run"})
 
 
-async def drain():
-    for _ in range(200):
-        await asyncio.sleep(0.1)
-        if not await DBOS.list_queued_workflows_async():
-            return
-    raise AssertionError(f"очередь не опустела\n{LOG}")
+async def run(name="job", inbox=None):
+    """«Запустить сейчас»; возвращает новую запись журнала."""
+    if inbox is not None:
+        write("w/workspace/files/inbox", inbox)
+    was = len(await journal(name))
+    await trigger(name)
+    return (await until(lambda: enough(name, was + 1)))[-1]
 
 
-async def main():
-    DBOS(config={"name": "test", "system_database_url": f"sqlite:///{tempfile.mkdtemp()}/dbos.sqlite",
-                 "application_version": "1"})
-    DBOS.launch()
-    await flows.init()
+async def enough(name, n):
+    rows = await journal(name)
+    return len(rows) >= n and rows
 
-    await flows.scheduled(datetime(2026, 12, 17, 10), "echo")
-    await drain()
-    assert LOG == ["run echo None None", "topic echo", "post 7 echo:None None"], LOG
-    assert THREADS[1]["msg_ids"] == [103], THREADS
-    assert RUNS == [("agent-echo", "ok", "echo:None", 1)], RUNS  # прогон по триггеру — в журнал расписания
 
-    # Ответ реплаем: --resume той же сессии, ответ реплаем на сообщение человека. Тема та же.
-    await flows.enqueue("echo", "раз", 1, 555, wf_id="tg-1")
-    await flows.enqueue("echo", "раз", 1, 555, wf_id="tg-1")  # повтор апдейта Telegram — не второй прогон
-    await drain()
-    assert LOG[3:] == ["run echo раз s1", "post 7 echo:раз 555"], LOG
-    assert len(RUNS) == 1, RUNS  # ответ человека — не запуск расписания
+def leftovers():
+    return [n for n in BOXES if n.startswith("run-")]
 
-    # Пустой message и ответ из панели (quiet) в тему не идут.
-    del LOG[:]
-    await flows.enqueue("echo", "тихо", 1)
-    await flows.enqueue("echo", "из панели", 1, quiet=True, opts={"model": "opus", "effort": "high"})
-    await flows.enqueue("other", "x", 1)
-    await drain()
-    assert [x for x in LOG if x.startswith("post")] == ["post 7 echo:x None"], LOG
-    assert "run echo из панели s1 {'model': 'opus', 'effort': 'high'}" in LOG, LOG  # выбор панели — до прогона
-    assert "overlap" not in LOG and LOG.count("topic echo") == 0 and "topic other" in LOG, LOG
 
-    # Прогон виден, пока идёт: разговор заведён до итога, итог — в ту же строку. Сообщение ждёт, пока прогон не начат.
-    async def seen_run(name, prompt, session, opts=None, begin=None):
-        if prompt:
-            LOG.append(await flows.waiting())
-        await begin(session or "new")
-        LOG.append((len(THREADS), THREADS[max(THREADS)]["status"], THREADS[1]["status"], await flows.waiting()))
-        return {"status": "need_human", "message": "", "summary": "", "session": session or "new"}
-    del LOG[:]
-    running = lambda sql: asyncio.sleep(0, [{"id": i} for i, t in THREADS.items() if t["status"] == "running"])
-    agents.run, real_q, actions.q, n = seen_run, actions.q, running, len(THREADS)
-    await flows.enqueue("echo", None)
-    await drain()
-    assert LOG == [(n + 1, "running", "ok", {})] and THREADS[n + 1]["status"] == "need_human" and len(THREADS) == n + 1, (LOG, THREADS)
-    del LOG[:]
-    await flows.enqueue("echo", "ещё", 1)
-    await flows.enqueue("echo", "и ещё", 1)
-    await drain()
-    assert LOG[0] == {1: ["ещё", "и ещё"]} and LOG[1][2:] == ("running", {1: ["и ещё"]}), LOG
-    # 429 посреди прогона, а после паузы работы уже нет: разговор не остаётся «работающим».
-    agents.PAUSE, left = 1, [1]
-    async def limited(name, prompt, session, opts=None, begin=None):
-        if not left:
-            return {"skipped": True, "rc": 0, "err": ""}
-        left.pop()
-        await begin("lim")
-        return {"status": "error", "summary": "API", "message": "429", "limited": True, "session": "lim"}
-    agents.run = limited
-    await flows.enqueue("echo", None)
-    await drain()
-    assert THREADS[n + 2]["status"] == "ok" and len(THREADS) == n + 2, THREADS
-    # «Остановить»: до модели — разговора нет, посреди работы — разговор закрыт, в тему ничего, в журнале метка.
-    async def long(name, prompt, session, opts=None, begin=None):
-        if name == "works":
-            await begin("half")
-        await asyncio.sleep(60)
-    agents.run, n = long, len(THREADS)
-    del LOG[:], RUNS[:]
-    for name, stage, tid in ("echo", "check", None), ("works", "work", n + 1):
-        await flows.enqueue(name, None)
-        while (flows.NOW.get(name) or {}).get("stage") != stage:
-            await asyncio.sleep(0.1)
-        assert flows.NOW[name]["thread"] == tid, flows.NOW
-        flows.stop(name)
-        flows.stop(name)  # второй клик не мешает контейнеру убраться
-        await drain()
-        assert RUNS.pop() == (f"agent-{name}", "ok", "остановлен человеком", tid) and name not in flows.NOW, RUNS
-    # По расписанию — одна незаконченная копия на агента, письма встают в очередь всегда.
+async def cursors():
+    r = await run(inbox="сбой")
+    assert r["status"] == "error" and "ящик не открылся" in r["text"] and r["thread"] is None and not ASKED, r
+
+    ANSWERS.append('сделал\n{"status": "ok", "message": "письмо разобрано", "summary": "одно письмо", "tags": ["апрув", 1]}')
+    r = await run(inbox="письмо")
+    assert (r["status"], r["text"], r["tags"]) == ("ok", "одно письмо", ["апрув", "1"]), r
+    assert ASKED[0]["text"].startswith("Разбери почту\n\nНовое по проверке preflight:\nписьмо"), ASKED[0]["text"]
+    post = said(GROUP)[-1]
+    assert post["text"] == "письмо разобрано" and post["message_thread_id"], post
+    assert CURSOR.read_text() == "письмо"
+
+    # Нового нет: ни модели, ни сообщения, ни контейнера.
+    r = await run()
+    assert (r["status"], r["text"]) == ("skipped", "preflight: работы нет") and len(ASKED) == 1 and not leftovers(), (r, BOXES)
+
+    # Прогон не удался — курсор на месте, и следующий прогон видит ту же работу.
+    for answer, text in (({"is_error": True, "result": "API Error: 500"}, "API Error: 500"),
+                         ({"subtype": "error_max_turns"}, "(max_turns 3)"), ({"die": "claude сломан"}, "claude сломан"),
+                         ('{"status": "error", "message": "не вышло"}', "не вышло"), (lambda req: asyncio.sleep(9), "(timeout_sec 4)")):
+        ANSWERS.append(answer)
+        r = await run(inbox="второе")
+        t = await threads.get(r["thread"])
+        assert r["status"] == t["status"] == "error" and text in t["error"] and text in said(GROUP)[-1]["text"], (text, r, t)
+        assert CURSOR.read_text() == "письмо" and not CURSOR.with_name("cursor.next").exists() and not leftovers(), text
+
+    # Оборванный по времени разговор продолжается; ответ человека идёт мимо preflight и курсор не трогает.
+    CURSOR.with_name("cursor.next").write_text("старый")
+    ask = tell("продолжай", GROUP, int(post["message_thread_id"]), said(GROUP)[-1]["id"])
+    await until(lambda: said(GROUP)[-1]["text"] == "ответ")
+    await idle()
+    assert ASKED[-1]["text"].startswith("продолжай\n") and flag(ASKED[-1], "--resume") == t["session"], ASKED[-1]
+    assert json.loads(said(GROUP)[-1]["reply_parameters"])["message_id"] == ask
+    t = await threads.get(t["id"])
+    assert t["status"] == "ok" and t["error"] is None and CURSOR.with_name("cursor.next").read_text() == "старый", t
+    # .next прогона, убитого до конца, в силу не вступает: preflight его не видит. Большой запрос доходит целиком.
+    r = await run(inbox="я" * 200_000)
+    assert r["status"] == "ok" and "я" * 200_000 in ASKED[-1]["text"], r
+    assert [c["name"] for c in box.CALLS if c["method"] == "createForumTopic"].count("job") == 1  # тема у агента одна
+
+
+async def limits():
+    # Лимит исчерпан до старта: ни контейнера, ни preflight; после сброса прогон идёт сам.
+    n, made, was = len(ASKED), len(MADE), len(await journal("job"))
+    LIMITS.update({"status": "rejected", "reset": int(time.time()) + 2})
+    r = await run(inbox="третье")
+    assert r["status"] == "skipped" and r["text"].startswith("лимит исчерпан") and len(MADE) == made and len(ASKED) == n, r
+    LIMITS.clear()
+    r = (await until(lambda: enough("job", was + 2)))[-1]
+    assert r["status"] == "ok" and len(ASKED) == n + 1, r
+
+    # 429 посреди прогона: повтор без сообщения об ошибке, разговор один.
+    n, posts = len(await actions.q("SELECT 1 FROM threads")), len(said())
+    ANSWERS.append({"is_error": True, "api_error_status": 429, "result": "API Error: 429"})
+    r = await run(inbox="четвёртое")
+    assert r["status"] == "ok" and CURSOR.read_text() == "четвёртое" and [c["text"] for c in said()[posts:]] == ["ответ"], r
+    assert len(await actions.q("SELECT 1 FROM threads")) == n + 1
+
+
+async def surroundings():
+    await until(lambda: "base-w" in BOXES and "build-w" not in BOXES)
+    assert (await run("probe"))["status"] == "ok"
+    req = ASKED[-1]
+    seen = json.loads(req["text"].split("preflight:\n")[1].split("\n")[0])
+    env = seen["env"]
+    assert seen["write"] == ["/state"] and seen["setup"] and not seen["yaml"], seen
+    assert (STATES / "probe/probe").exists() and req["cwd"] == "/agent"
+    # .env агента поверх .env воркспейса; служебное и доступ к модели — поверх обоих.
+    assert (env["A"], env["B"], env["MCP_URL"], env["ANTHROPIC_API_KEY"]) == ("ws", "agent", box.GATEWAY + "/mcp", "key"), env
+    assert flag(req, "--append-system-prompt") == "Заказчик — W." and flag(req, "--effort") is None and "--add-dir" not in req["argv"]
+    assert flag(req, "--model") == "claude-haiku-9" and json.loads(flag(req, "--settings")) == {"cleanupPeriodDays": agents.CLAUDE_KEEP}
+    made = [m for m in MADE if m["name"].startswith("run-probe")][-1]
+    assert made["source"] == {"type": "copy", "source": "base-w"} and made["devices"]["eth0"]["network"] == "incusbr-w", made
+    assert env["MCP_TOKEN"] not in gateway.RUNS  # токен живёт, пока идёт прогон
+
+    # setup.sh другого воркспейса упал: человек видит ошибку, агенты работают без заготовки.
+    assert any("setup.sh упал" in c["text"] and "нет такого пакета" in c["text"] for c in said()) and "base-other" not in BOXES
+
+    # Модель и effort из панели; незнакомые не принимаются.
+    posts = len(said())
+    await api("POST", "/api/send", json={"agent": "echo", "text": "вопрос", "model": "opus", "effort": "high"})
+    await until(lambda: "вопрос" in ASKED[-1]["text"])
+    await idle()
+    assert (flag(ASKED[-1], "--model"), flag(ASKED[-1], "--effort")) == ("claude-opus-9-1", "high")
+    assert ASKED[-1]["text"].startswith("Инструкция echo\n\nСообщение человека:\nвопрос")
+    assert len(said()) == posts  # ответ из панели читают в панели
+    await api("POST", "/api/send", 400, json={"agent": "echo", "text": "x", "model": "gpt"})
+
+
+class Gate:
+    """Модель думает, пока тест не откроет: ANSWERS.append(gate)."""
+    def __init__(self):
+        self.asked, self.go = asyncio.Event(), asyncio.Event()
+
+    async def __call__(self, req):
+        self.asked.set()
+        await self.go.wait()
+        return "готово"
+
+
+async def queue():
+    # Прогон виден с начала; у одного агента — по очереди, другой агент не ждёт; письма ждут, расписание не копится.
+    gate = Gate()
+    ANSWERS.append(gate)
+    was = len(await journal("echo"))
+    await trigger("echo")
+    await gate.asked.wait()
+    now = flows.NOW["echo"]
+    assert now["stage"] == "work" and (await threads.get(now["thread"]))["status"] == "running", now
+    n = len(ASKED)
+    for text in ("раз", "два"):
+        await api("POST", "/api/send", json={"thread": now["thread"], "text": text})
+    assert await flows.waiting() == {now["thread"]: ["раз", "два"]}
     for _ in range(3):
-        await flows.scheduled(datetime(2026, 12, 17, 10), "echo")
-    await flows.enqueue("echo", None)
-    assert len(await DBOS.list_queued_workflows_async(queue_name="agents")) == 2
-    # /stop в теме агента — то же, что «Остановить» в панели.
-    said, tg.ALLOWED, threads.find = [], {1}, lambda *a: asyncio.sleep(0, {"id": 1, "agent": "echo"})
-    m = SimpleNamespace(from_user=SimpleNamespace(id=1), reply_to_message=None, chat=SimpleNamespace(id=-100), message_thread_id=7,
-                        reply=lambda text: asyncio.sleep(0, said.append(text)))
-    agents.names = lambda: []
-    for _ in range(2):
-        while "echo" not in flows.TASKS:
-            await asyncio.sleep(0.1)
-        await tg.stop(m)
-        while flows.NOW.get("echo", {}).get("stage") == "stop":
-            await asyncio.sleep(0.05)
-    await drain()
-    assert said == ["⏹ останавливаю"] * 2 and len(RUNS) == 2, (said, RUNS)
-    flows.stop("echo")  # прогона нет — нечего останавливать
-    assert LOG == [] and len(THREADS) == n + 1 and THREADS[n + 1]["status"] == "ok", (LOG, THREADS)
-    agents.run, actions.q = fake_run, real_q
-    del RUNS[:]
+        await trigger("echo")
+    assert (await run("probe"))["status"] == "ok" and len(ASKED) == n + 1
+    gate.go.set()
+    await idle()
+    texts = [a["text"].split("\n")[0] for a in ASKED[n + 1:]]
+    assert texts == ["раз", "два"] and len(await journal("echo")) == was + 1, texts
 
-    # Ассистент: новый разговор от человека получает PROMPT.md, ответ — в личку владельца, без темы.
-    del LOG[:]
-    await flows.enqueue("asst", "привет")
-    await drain()
-    assert LOG == ["run asst P\n\nСообщение человека:\nпривет None", "post 42 echo:P\n\nСообщение человека:\nпривет None"], LOG
-    # У коробки нет группы — фоновый агент пишет туда же, темы не открывает.
-    del LOG[:]
-    await flows.enqueue("lone", "x")
-    await drain()
-    assert len(LOG) == 2 and LOG[1].startswith("post 42 "), LOG
+    # «Остановить» в панели и /stop в теме: контейнера нет, в тему ничего, следующее сообщение идёт.
+    async def panel(t):
+        await api("POST", f"/api/threads/{t['id']}/stop")
 
-    # Telegram не дал открыть тему: разговор всё равно сохранён, в тему ничего, тема не запомнена.
-    del LOG[:]
-    async def no_rights(name):
-        raise RuntimeError("not enough rights to create a topic")
-    tg.open_topic = no_rights
-    n = len(THREADS)
-    await flows.enqueue("shop", "привет")
-    await drain()
-    assert len(THREADS) == n + 1 and THREADS[n + 1]["session"], THREADS
-    assert not [x for x in LOG if x.startswith("post")] and "shop" not in TOPICS, LOG
-    tg.open_topic = fake_open_topic
+    async def topic(t):
+        tell("/stop", GROUP, (await threads.topic("echo")))
+        await until(lambda: said()[-1]["text"] == "⏹ останавливаю")
+    for how in (panel, topic):
+        gate = Gate()
+        ANSWERS.append(gate)
+        was, posts = len(await journal("echo")), len(said())
+        await trigger("echo")
+        await gate.asked.wait()
+        t = await threads.get(flows.NOW["echo"]["thread"])
+        await how(t)
+        r = (await until(lambda: enough("echo", was + 1)))[-1]
+        assert (r["status"], r["text"], r["tags"]) == ("ok", "остановлен человеком", ["остановлен"]) and not leftovers(), r
+        assert (await threads.get(t["id"]))["status"] == "ok" and "готово" not in [c["text"] for c in said()[posts:]]
+    assert await api("POST", "/api/schedules/agent-echo", json={"action": "stop"}) == {"ok": False}
 
-    # Прогон упал исключением: ход не падает — ошибка в тему, в разговор (для панели) и в журнал.
-    del LOG[:], RUNS[:]
-    async def crash(*a, **k):
-        raise OSError("incus лёг")
-    agents.run = crash
-    await flows.enqueue("echo", "упади", 1, 556)
-    await flows.scheduled(datetime(2026, 12, 17, 11), "echo")
-    await drain()
-    for _ in range(30):  # scheduled ставит turn в очередь не сразу
-        if RUNS:
-            break
-        await asyncio.sleep(0.1)
-        await drain()
-    assert LOG[0] == "post 7 Прогон упал: OSError: incus лёг 556", LOG
-    assert THREADS[1]["status"] == "error" and THREADS[1]["error"] == "Прогон упал: OSError: incus лёг", THREADS[1]
-    assert RUNS == [("agent-echo", "error", "Прогон упал: OSError: incus лёг", len(THREADS))], RUNS
-    agents.run = fake_run
-    await flows.enqueue("echo", "снова", 1)
-    await drain()
-    assert THREADS[1]["error"] is None, THREADS[1]  # следующий ход стирает ошибку
 
-    # dispatch_agent: прогон получателя в очереди, в промпте — от кого задача; себе и без права — отказ.
-    del LOG[:]
-    agents.names = lambda: ["echo", "mail"]
-    ctx = {"agent": "mail", "perms": {"agents": {"can_ask": ["echo", "mail"]}}}
-    assert await agents.dispatch_agent(ctx, {"agent": "echo", "task": "письмо gmail/INBOX 7/5"}) == {"queued": "echo"}
-    for bad in ("mail", "nope", "other"):
-        try:
-            await agents.dispatch_agent(ctx, {"agent": bad, "task": "x"})
-            raise AssertionError(bad)
-        except (ValueError, agents.gateway.Denied):
-            pass
-    await drain()
-    assert LOG[0] == "run echo P\n\nЗадача от агента mail:\nписьмо gmail/INBOX 7/5 None", LOG
+async def delegation():
+    # Главный передаёт задачу своему агенту, себе и чужому — отказ; журнал запусков видит только своих.
+    got = {}
 
-    # Расписание агента, у которого cron убрали, удаляется; у агента с кривым agent.yaml — остаётся.
-    real_ws, agents.WS = agents.WS, Path(tempfile.mkdtemp())
-    (agents.WS / "w/workspace/staff/agents/bro").mkdir(parents=True)
-    (agents.WS / "w/workspace/staff/agents/bro/agent.yaml").write_text("limits: {x: 0}\n")
-    DBOS.apply_schedules([{"schedule_name": f"agent-{n}", "workflow_fn": flows.scheduled, "schedule": "0 9 * * *"}
-                          for n in ("old", "bro")])
+    async def ask(req):
+        token = req["env"]["MCP_TOKEN"]
+        for to in ("echo", "w", "stranger", "nobody"):
+            got[to] = await tool(token, "dispatch_agent", agent=to, task="проверь письмо")
+        got["runs"], got["alien"] = await tool(token, "ws_runs"), await tool(token, "ws_runs", agent="stranger")
+        return "передал"
+    n = len(ASKED)
+    ANSWERS.append(ask)
+    await flows.enqueue("w", "разберись")
+    await until(lambda: len(ASKED) == n + 2)
+    await idle()
+    main, echo = ASKED[n:]
+    assert [got[k][0] for k in ("echo", "w", "stranger", "nobody", "alien")] == [False, True, True, True, True], got
+    assert "CrossWorkspace: w (w) → stranger (other)" in got["stranger"][1] and "CrossWorkspace" in got["alien"][1], got
+    assert set(json.loads(got["runs"][1])) == {"w", "job", "probe", "echo"}, got["runs"]
+    assert echo["text"].startswith("Инструкция echo\n\nЗадача от агента w:\nпроверь письмо"), echo["text"]
+    # Главный работает во всей папке воркспейса, скилл коробки — только у него.
+    assert main["cwd"] == "/workspace" and main["env"]["CLAUDE_CONFIG_DIR"] == "/workspace/staff/claude"
+    assert flag(main, "--add-dir") == "/opt/box" and "--append-system-prompt" not in main["argv"]
+    # Агенту без права инструмент не виден и не отвечает.
+    token = gateway.issue("echo", agents.perms_of(agents.load("echo")))
+    assert (await tool(token, "ws_runs"))[0] and (await tool(token, "dispatch_agent", agent="job", task="x"))[0]
+    gateway.revoke(token)
 
-    def load(n):
-        if n == "bro":
-            raise ValueError("limits.x")
-        return {"cron": "0 9 * * *" if n == "new" else None, "mail": []}
-    agents.names, agents.load = lambda: ["old", "new", "bro"], load
+
+async def timetable():
+    async def listing():
+        return {s["name"]: s for s in await api("GET", "/api/schedules")}
+    # Пауза переживает правку агента, «запустить сейчас» её не снимает.
+    await api("POST", "/api/schedules/agent-echo", json={"action": "pause"})
+    f = write("w/workspace/staff/agents/echo/agent.yaml", 'trigger: {cron: "30 8 * * *"}\n')
     flows.schedule_all()
-    assert sorted(x["schedule_name"] for x in DBOS.list_schedules()) == ["agent-bro", "agent-new", "purge"]
-    DBOS.delete_schedule("agent-bro")
-    agents.WS = real_ws
-
-    # Ночная очистка: разговоры — по сроку своего агента, известного или уже без папки; файлы сессий без
-    # разговора — тем же сроком; история DBOS — вся законченная старше HISTORY (здесь 0 — всё, кроме самой очистки).
-    calls, forgot = [], []
-
-    sqls = []
-
-    async def fake_q(sql, *args):
-        sqls.append(sql)
-        return [{"session": "kept"}] if "session" in sql else [{"agent": "new"}, {"agent": "gone"}]
-
-    async def fake_delete(where, *args):
-        calls.append(args)
-        return [{"agent": args[0], "session": f"s-{args[0]}"}]
-
-    agents.load = lambda n: {"retention_days": 3}
-    agents.stale, flows.HISTORY = lambda n, days: {"kept", f"lost-{n}-{days}"} if n == "new" else set(), timedelta(0)
-    actions.q, threads.delete, agents.forget = fake_q, fake_delete, lambda a, s: forgot.append(s)
-    assert len(await DBOS.list_workflows_async(status="SUCCESS")) > 5
-    await flows.purge(datetime(2026, 12, 18, 4), None)
-    assert calls == [("new", 3), ("gone", agents.RETENTION)] and forgot == ["s-new", "s-gone", "lost-new-3"], (calls, forgot)
-    left = [w.name for w in await DBOS.list_workflows_async(status="SUCCESS")]
-    assert left == ["purge"], left  # сама очистка: её запись уйдёт следующей ночью
-    assert any(x.startswith("DELETE FROM runs") for x in sqls), sqls
-    assert RUNS[-1][:2] == ("purge", "ok") and RUNS[-1][2].startswith("удалено: разговоров 2, сессий без разговора 1, запусков "), RUNS
-
-    # Лимит исчерпан: в журнал «пропущен», в тему ничего; тот же прогон повторяется после сброса.
-    del LOG[:], RUNS[:]
-    real_run = agents.run
-    answers = [{"skipped": True, "closed": "исчерпаны", "retry": 1}, {"skipped": True, "rc": 0, "err": ""}]
-    agents.run = lambda *a, **k: asyncio.sleep(0, answers.pop(0))
-    await flows.scheduled(datetime(2026, 12, 18, 10), "mail")
-    await drain()
-    for _ in range(30):
-        if not answers:
-            break
-        await asyncio.sleep(0.1)
-    await drain()
-    assert [r[1:3] for r in RUNS] == [("skipped", "лимит исчерпан: исчерпаны"), ("skipped", "preflight: работы нет")], RUNS
-    assert LOG == [] and not answers, LOG
-
-    # Ответ API 429 (limited): ошибка не доставляется, прогон повторяется через agents.PAUSE.
-    del LOG[:], RUNS[:]
-    agents.PAUSE = 1
-    answers = [{"status": "error", "summary": "API", "message": "429", "limited": True, "actions": []},
-               {"skipped": True, "rc": 0, "err": ""}]
-    await flows.scheduled(datetime(2026, 12, 18, 11), "mail")
-    await drain()
-    for _ in range(40):
-        if not answers:
-            break
-        await asyncio.sleep(0.1)
-    await drain()
-    assert [r[1:3] for r in RUNS] == [("skipped", "preflight: работы нет")] and LOG == [] and not answers, (RUNS, LOG)
-    agents.run = real_run
-
-    # Пауза: «запустить сейчас» прогоняет и паузу не снимает; пауза переживает apply_schedules.
-    agents.load = lambda n: {"dm": False, "prompt": "P", "cron": "0 9 * * *" if n == "new" else None, "mail": ["gmail"], "retention_days": 1}
-    del RUNS[:]
-    DBOS.pause_schedule("agent-new")
+    assert (await run("echo"))["status"] == "ok"
+    s = (await listing())["agent-echo"]
+    assert (s["cron"], s["status"], s["next"]) == ("30 8 * * *", "PAUSED", None), s
+    await api("POST", "/api/schedules/agent-echo", json={"action": "resume"})
+    s = (await listing())["agent-echo"]
+    assert "T08:30" in s["next"].replace(" ", "T") and s["last"]["status"] == "ok", s
+    # Полфайла — расписание остаётся; cron убрали или папки нет — уходит.
+    f.write_text("limits: {max_turns: 0}\n")
     flows.schedule_all()
-    await asyncio.to_thread(DBOS.trigger_schedule, "agent-new")
-    await drain()
-    for _ in range(50):  # scheduled ставит turn в очередь не сразу
-        if RUNS:
-            break
-        await asyncio.sleep(0.1)
-        await drain()
-    assert [r[:2] for r in RUNS] == [("agent-new", "ok")], RUNS
-    assert DBOS.get_schedule("agent-new")["status"] == "PAUSED"
-    DBOS.resume_schedule("agent-new")
-    actions.q = lambda sql, *a: asyncio.sleep(0, [{"status": "ok"}])
-    got = {x["name"]: x for x in await schedules.listing()}
-    assert got["agent-new"]["status"] == "ACTIVE" and got["agent-new"]["next"].hour == 9, got
-    assert got["agent-new"]["last"] == {"status": "ok"} and got["purge"]["title"] == "Очистка", got
-    assert got["agent-old"]["status"] == "PAUSED" and got["agent-old"]["next"] is None, got  # только почта: пауза из своей таблицы
+    assert "agent-echo" in await listing()
+    f.write_text("model: haiku\n")
+    shutil.rmtree(WS / "w/workspace/staff/agents/probe")
+    flows.schedule_all()
+    assert set(await listing()) == {"agent-job", "purge"}
 
-    print("ok")
-    os._exit(0)
+    # Кривой agent.yaml — ошибка хода в разговоре и в теме, а не молчание.
+    t = (await actions.q("SELECT id FROM threads WHERE agent = 'echo' ORDER BY id DESC LIMIT 1"))[0]["id"]
+    f.write_text("limits: {max_turns: 0}\n")
+    await flows.enqueue("echo", "привет", t)
+    await until(lambda: "Прогон упал" in said()[-1]["text"])
+    await idle()
+    t = await threads.get(t)
+    assert t["status"] == "error" and "limits.max_turns" in t["error"], t
+    f.write_text("model: haiku\nretention_days: 3\n")
 
 
-if __name__ == "__main__":
-    asyncio.run(main())
+async def cleaning():
+    async def talk(who, days, status="ok", journal_only=False):
+        sid = f"s{next(ids)}"
+        f = write(f"w/workspace/staff/states/{who}/.claude/projects/-agent/{sid}.jsonl", "")
+        os.utime(f, (time.time() - days * 86400,) * 2)
+        if not journal_only:
+            await actions.q("INSERT INTO threads (agent, thread_id, session, status, updated_at) "
+                            "VALUES (%s, 0, %s, %s, now() - %s * interval '1 day')", who, sid, status, days)
+        return sid, f
+    ids = iter(range(100))
+    old, fresh, asks = await talk("echo", 4), await talk("echo", 2), await talk("echo", 4, "need_human")
+    card, lost, ghost, ghost_new = await talk("echo", 4), await talk("echo", 4, journal_only=True), await talk("gone", 20), await talk("gone", 10)
+    await actions.q("INSERT INTO pending_actions (agent, tool, payload, summary, status, thread_id, session) "
+                    "VALUES ('echo', 'send_telegram', '{}', 's', 'pending', 0, %s)", card[0])
+    memory = write("w/workspace/staff/states/echo/.claude/projects/-agent/memory/m.md", "")
+    sub = write(f"w/workspace/staff/states/echo/.claude/projects/-agent/{old[0]}/sub.jsonl", "")
+    await actions.q("UPDATE runs SET started = now() - interval '40 days' WHERE name = 'agent-probe'")
+    flows.HISTORY = timedelta(0)
+    await api("POST", "/api/schedules/purge", json={"action": "run"})
+    done, = await until(lambda: actions.q("SELECT * FROM runs WHERE name = 'purge'"))
+    assert done["status"] == "ok" and "разговоров 2, сессий без разговора 1" in done["text"], done
+    left = {r["session"] for r in await actions.q("SELECT session FROM threads")}
+    for (sid, f), stays in ((old, 0), (fresh, 1), (asks, 1), (card, 1), (ghost, 0), (ghost_new, 1)):
+        assert (sid in left, f.exists()) == (stays, stays), (sid, stays)
+    assert not lost[1].exists() and not sub.exists() and memory.exists() and not await journal("probe") and await journal("job")
+    assert {w.name for w in await flows.DBOS.list_workflows_async(status="SUCCESS")} == {"purge"}
+
+
+async def test():
+    box.model = model
+    # Коробка упала посреди прогона: его контейнер убран, разговор не «работает» вечно; чужой контейнер цел.
+    for f in (actions, threads):
+        await f.init()
+    dead = await threads.save(None, "echo", 0, "s", "running")
+    for n in ("run-echo-1", "foreign"):
+        BOXES[n] = {"status": "Running", "config": {}, "devices": {}, "ephemeral": True, "procs": []}
+    await box.start()
+    assert "run-echo-1" not in BOXES and "foreign" in BOXES and (await threads.get(dead))["status"] == "ok"
+    for part in (cursors, limits, surroundings, queue, delegation, timetable, cleaning):
+        await part()
+        print(part.__name__, flush=True)
+
+box.run(test)

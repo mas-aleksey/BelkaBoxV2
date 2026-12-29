@@ -48,11 +48,14 @@ def origin(path: str) -> str:
     return sh("git", "--git-dir", "origin.git", "show", f"main:{path}")
 
 
-def other_push(path: str, text: str) -> None:
+def racing(path: str, text: str) -> None:
+    """Чужой пуш между нашими pull и push: его делает git-хук нашего клона, один раз."""
     sh("git", "pull", "-q", "--rebase", cwd=other)
     (other / path).write_text(text)
     sh("git", "commit", "-qam", "other", cwd=other)
-    sh("git", "push", "-q", cwd=other)
+    hook = clone / ".git/hooks/pre-push"
+    hook.write_text(f'#!/bin/sh\nrm "$0"; unset GIT_DIR; git -C {other} push -q\n')
+    hook.chmod(0o755)
 
 
 async def main() -> None:
@@ -80,21 +83,13 @@ async def main() -> None:
     assert "за пределы" in await denied({"path": "purchases/out/x.md", "content": "x"})
     assert not (tmp / "x.md").exists() and not sh("git", "status", "--porcelain", cwd=clone)
 
-    git = notes.git
-
-    async def racing(*a: str) -> str:  # чужой пуш между нашими pull и push
-        if a[0] == "push" and race:
-            other_push(*race.pop())
-        return await git(*a)
-
-    notes.git = racing
     # Чужая правка другого файла — rebase проходит, оба изменения в origin.
-    race = [("careers/a.md", "чужое\n")]
+    racing("careers/a.md", "чужое\n")
     r = await notes.notes_write(ctx, {"path": "purchases/a.md", "content": "наше\n"})
     assert origin("purchases/a.md") == "наше\n" and origin("careers/a.md") == "чужое\n", r
 
     # Чужая правка того же файла — rebase --abort, клон = origin, ошибка агенту.
-    race = [("purchases/a.md", "чужое 2\n")]
+    racing("purchases/a.md", "чужое 2\n")
     try:
         await notes.notes_write(ctx, {"path": "purchases/a.md", "content": "наше 2\n"})
         raise AssertionError("конфликт прошёл")
@@ -104,7 +99,6 @@ async def main() -> None:
     assert (clone / "purchases/a.md").read_text() == "чужое 2\n"
     assert not sh("git", "status", "--porcelain", cwd=clone)
     assert sh("git", "rev-parse", "HEAD", cwd=clone) == sh("git", "--git-dir", "origin.git", "rev-parse", "main")
-    notes.git = git
 
     # Новый файл в новой подпапке; через Gateway — как вызов агента.
     tok = gateway.issue("mail", ctx["perms"])

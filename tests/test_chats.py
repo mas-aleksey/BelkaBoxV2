@@ -1,138 +1,159 @@
-"""Telegram, Пачка и календарь без сети: python3 tests/test_chats.py."""
+"""Telegram человека, Пачка и календарь: инструменты через Gateway, сервисы — свои HTTP-серверы."""
 
 import asyncio
-import http.client
 import json
 import os
-import sys
-import types
-from datetime import datetime
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-os.environ.update(TELEGRAM_DAY_KEY="tk", PACHCA_DAY_KEY="pk", MAIL_ACME_USER="me@acme.dev", MAIL_ACME_PASS="x")
-proposed = []
+import box
+from aiohttp import web
 
-
-async def propose(ctx, tool, payload, summary):
-    proposed.append((tool, payload, summary))
-    return {"action_id": 1}
-
-sys.modules["actions"] = types.SimpleNamespace(EXECUTORS={}, REPLIES={}, propose=propose)
+os.environ |= {"TELEGRAM_DAY_KEY": "tk", "PACHCA_DAY_KEY": "pk", "MAIL_ACME_USER": "me@acme.dev", "MAIL_ACME_PASS": "x"}
+import actions  # noqa: E402
 import gateway  # noqa: E402
-from adapters import calendar, pachca, telegram  # noqa: E402
+from adapters import calendar, pachca, telegram  # noqa: E402, F401
 
-DAY = {"agent": "day", "perms": {"calendar": {"accounts": ["acme"], "write": ["acme"]}}}
-
-
-def raises(exc, fn):
-    try:
-        fn()
-    except exc as e:
-        return str(e)
-    raise AssertionError(f"ждали {exc}")
+SENT = []  # что ушло в чаты: (путь, тело)
+TG = {}  # чат → сообщения
+PACHCA = {}  # путь → data
+BROKEN = []  # что сделать с ближайшим запросом к Пачке: drop — закрыть не ответив, half — оборвать ответ
+SEEN = []  # запросы к Пачке
+ICS = {}  # uid → событие; "" — весь календарь
 
 
-# Ключ — по имени агента, чужому агенту доступа нет.
-assert gateway.key("day", "PACHCA") == "pk"
-assert "TELEGRAM_SHOP_DEV_KEY" in raises(gateway.Denied, lambda: gateway.key("shop-dev", "TELEGRAM"))
-
-# Telegram: чат в карточке — по данным сервиса.
-calls = []
-telegram._api = lambda agent, path, data=None: calls.append((path, data)) or [{"chat": "Иван"}]
-asyncio.run(telegram.propose_telegram(DAY, {"chat": 5, "text": " ок ", "why": "w"}))
-assert proposed.pop() == ("send_telegram", {"chat": 5, "text": "ок", "why": "w", "reply_to": 0}, "в Telegram → Иван")
-asyncio.run(telegram._send({"agent": "day", "payload": {"chat": 5, "text": "ок"}}))
-assert calls[-1] == ("/send/5", {"text": "ок"})
-# Ответил ли человек сам: в личке — любое своё после вопроса, в группе — только ответ на него.
-telegram._api = lambda agent, path, data=None: [{"out": True, "text": "а", "reply_to": None}, {"out": True, "text": "б", "reply_to": 7},
-                                                {"out": False, "text": "в", "reply_to": 7}]
-assert telegram._replies("day", {"chat": 5, "reply_to": 7}) == ["а", "б"] and telegram._replies("day", {"chat": -5, "reply_to": 7}) == ["б"]
-assert telegram._replies("day", {"chat": 5, "reply_to": 0}) == []
+async def tg_messages(r):
+    assert r.headers["Authorization"] == "Bearer tk"
+    after = int(r.query.get("min_id", 0))
+    return web.json_response([m for m in TG.get(int(r.match_info["chat"]), []) if m["id"] > after])
 
 
-# Пачка: обрыв чтения повторяется, таймаут отправки — нет.
-class Conn:
-    fail, sent = [], 0
-
-    def request(self, method, path, body, head):
-        Conn.sent += 1
-        if Conn.fail:
-            raise Conn.fail.pop(0)
-
-    def getresponse(self):
-        return types.SimpleNamespace(status=200, read=lambda: b'{"data": {"id": 1}}')
-
-    def close(self):
-        pass
-
-pachca._connect = Conn
-Conn.fail = [TimeoutError()]
-assert pachca._api("day", "/profile") == {"id": 1} and Conn.sent == 2
-Conn.fail, Conn.sent = [TimeoutError()], 0
-assert "могло уйти" in raises(RuntimeError, lambda: pachca._api("day", "/messages", {"m": 1})) and Conn.sent == 1
-Conn.fail, Conn.sent = [http.client.RemoteDisconnected()], 0
-assert pachca._api("day", "/messages", {"m": 1}) == {"id": 1} and Conn.sent == 2
-
-DATA = {"/threads/9": {"message_chat_id": 3, "message_id": 4}, "/chats/3": {"name": "awg", "personal": False},
-        "/messages/4": {"content": "Статус"}, "/chats/8": {"name": "", "personal": True, "member_ids": [1, 2]},
-        "/profile": {"id": 1}, "/users/2": {"first_name": "Аня", "last_name": "К"}}
-pachca._api = lambda agent, path, data=None: calls.append((path, data)) or DATA.get(path)
-asyncio.run(pachca.propose_pachca(DAY, {"thread": 9, "text": "ок"}))
-assert proposed.pop()[2] == "в Пачку → awg, тред «Статус»"
-asyncio.run(pachca.propose_pachca(DAY, {"chat": 8, "reply_to": 7, "text": "ок"}))
-_, p, title = proposed.pop()
-assert title == "в Пачку → Аня К, личка", title
-asyncio.run(pachca._send({"agent": "day", "payload": p}))
-assert calls[-1][1]["message"] == {"entity_type": "discussion", "entity_id": 8, "content": "ок", "parent_message_id": 7}
-said = lambda i, u, text, to=None: {"id": i, "user_id": u, "content": text, "parent_message_id": to}
-DATA |= {"/threads/9": {"chat_id": 30}, "/messages/7": {"thread": {"chat_id": 31}},
-         "/messages?chat_id=30&per=50": [said(6, 1, "до"), said(8, 1, "в треде"), said(9, 2, "чужое")],
-         "/messages?chat_id=31&per=50": [said(10, 1, "под вопросом")],
-         "/messages?chat_id=8&per=50": [said(11, 1, "в личке")],
-         "/messages?chat_id=3&per=50": [said(12, 1, "о другом"), said(13, 1, "ответ", 7)]}
-R = lambda **p: pachca._replies("day", {"chat": 0, "thread": 0, "reply_to": 7, **p})
-assert (R(thread=9), R(chat=8), R(chat=3), R(chat=8, reply_to=0)) == (["в треде"], ["в личке"], ["ответ", "под вопросом"], [])
-
-# Календарь: повторы, перенос одной встречи, отказ, приглашение.
-ev = lambda uid, start, end, *more: "\r\n".join(["BEGIN:VEVENT", f"UID:{uid}", "DTSTAMP:20261201T000000Z", f"DTSTART:{start}",
-                                                 f"DTEND:{end}", f"SUMMARY:{uid}", *more, "END:VEVENT"])
-ics = lambda *e: "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:x", *e, "END:VCALENDAR", ""]).encode()
-ME = "ATTENDEE;PARTSTAT={}:mailto:me@acme.dev"
-daily = [ev("daily", "20261221T111500Z", "20261221T113000Z", "RRULE:FREQ=DAILY;COUNT=5", ME.format("ACCEPTED")),
-         ev("daily", "20261223T140000Z", "20261223T141500Z", "RECURRENCE-ID:20261223T111500Z", ME.format("NEEDS-ACTION"))]
-CAL = ics(*daily, ev("no", "20261222T100000Z", "20261222T110000Z", ME.format("DECLINED")),
-          ev("call", "20261222T090000Z", "20261222T100000Z", "DESCRIPTION:https://meet.google.com/abc", ME.format("NEEDS-ACTION")))
-at = lambda s: datetime.fromisoformat(s)
-got = calendar.events(CAL, "me@acme.dev", at("2026-12-22T00:00+00:00"), at("2026-12-24T00:00+00:00"))
-assert [(e["uid"], e["start"][5:16]) for e in got] == [("call", "12-22T09:00"), ("daily", "12-22T11:15"), ("daily", "12-23T14:00")], got
-assert got[0]["my_status"] == "NEEDS-ACTION" and got[0]["url"] == "https://meet.google.com/abc"
-assert got[2]["id"].endswith("2026-12-23T11:15:00+00:00")  # перенос узнаётся: id — по исходному времени
-
-store = {"call": ics(ev("call", "20261222T090000Z", "20261222T100000Z", ME.format("NEEDS-ACTION"))), "daily": ics(*daily)}
+async def tg_send(r):
+    SENT.append((r.path, await r.json()))
+    return web.json_response({})
 
 
-def dav(account, uid="", method="GET", cal=None):
-    if method == "PUT":
-        store[uid] = cal.to_ical()
-    return store.pop(uid) if method == "DELETE" else store[uid]
+async def pachca_api(r):
+    assert r.headers["Authorization"] == "Bearer pk"
+    path = r.path_qs.removeprefix("/api/shared/v1")
+    SEEN.append(path)
+    match BROKEN.pop(0) if BROKEN else "":
+        case "drop":
+            r.transport.close()
+        case "half":
+            w = web.StreamResponse(headers={"Content-Length": "100"})
+            await w.prepare(r)
+            await w.write(b"{")
+            r.transport.close()
+            return w
+    if r.method == "POST":
+        SENT.append((path, (await r.json())["message"]))
+    return web.json_response({"data": PACHCA.get(path)})
 
-calendar._dav = dav
-edit = lambda ctx=DAY, **a: asyncio.run(calendar.edit_calendar(ctx, {"account": "acme", **a}))
-edit(uid="call", accept=True)
-assert b"PARTSTAT=ACCEPTED" in store["call"] and b"SUMMARY:call" in store["call"]
-edit(uid="daily", accept=True)
-assert b"NEEDS-ACTION" not in store["daily"]
-edit(uid="call", start="2026-12-22T15:00:00+03:00", end="2026-12-22T16:00:00+03:00")
-assert b"DTSTART:20261222T120000Z" in store["call"], store["call"]
-uid = edit(title="Созвон", start="2026-12-28T12:00:00+03:00", end="2026-12-28T12:30:00+03:00")["saved"]
-assert "SUMMARY:Созвон".encode() in store[uid] and b"DTSTART:20261228T090000Z" in store[uid]
-assert "приглашения нет" in raises(ValueError, lambda: edit(uid=uid, accept=True))
-assert "повторяющееся" in raises(ValueError, lambda: edit(uid="daily", title="x"))
-assert "смещение" in raises(ValueError, lambda: edit(uid="call", start="2026-12-22T15:00:00"))
-assert "нужен uid" in raises(ValueError, lambda: edit(delete=True))
-edit(uid=uid, delete=True)
-assert uid not in store
-raises(gateway.Denied, lambda: edit({"agent": "x", "perms": {"calendar": {"accounts": ["acme"]}}}, title="t"))
-json.dumps(got)
-print("ok")
+
+async def dav(r):
+    uid = r.match_info["file"].removesuffix(".ics")
+    if r.method == "PUT":
+        ICS[uid] = await r.read()
+    return web.Response(body=ICS.pop(uid) if r.method == "DELETE" else ICS[uid])
+
+box.routes += [web.get("/telegram/messages/{chat}", tg_messages), web.post("/telegram/send/{chat}", tg_send),
+               web.route("*", "/api/shared/v1/{p:.*}", pachca_api), web.route("*", "/calendar/dav/me@acme.dev/events/{file:.*}", dav)]
+
+
+async def telegram_(call):
+    TG[5] = [{"id": 1, "chat": "Иван", "text": "вопрос", "out": False}]
+    assert "вопрос" in (await call("read_telegram", chat=5))[1]
+    TG[5] += [{"id": 8, "chat": "Иван", "out": False, "text": "ещё", "reply_to": 7}]
+    TG[-5] = [{"id": 9, "chat": "Группа", "out": True, "text": "о другом", "reply_to": None}]
+    # Человек молчал: карточка с именем чата от сервиса, после «да» уходит текст.
+    for chat in (5, -5):
+        await call("propose_telegram", chat=chat, text=" ок ", reply_to=7)
+        row = (await actions.q("SELECT * FROM pending_actions ORDER BY id DESC LIMIT 1"))[0]
+        assert row["summary"] == ("в Telegram → Иван" if chat == 5 else "в Telegram → Группа"), row
+        assert await actions.execute(row) == "выполнено" and SENT.pop() == (f"/telegram/send/{chat}", {"text": "ок"})
+    # Ответил сам: в личке — любым сообщением после вопроса, в группе — ответом на него.
+    TG[5] += [{"id": 10, "chat": "Иван", "out": True, "text": "сам", "reply_to": None}]
+    TG[-5] += [{"id": 10, "chat": "Группа", "out": True, "text": "сам", "reply_to": 7}]
+    for chat in (5, -5):
+        assert "уже ответил" in (await call("propose_telegram", chat=chat, text="ещё раз", reply_to=7))[1]
+
+
+async def pachca_(call):
+    PACHCA.update({"/profile": {"id": 1}, "/users/2": {"first_name": "Аня", "last_name": "К"}, "/messages/4": {"content": "Статус"},
+                   "/threads/9": {"message_chat_id": 3, "message_id": 4, "chat_id": 30}, "/messages/7": {"thread": {"chat_id": 31}},
+                   "/chats/3": {"name": "awg", "personal": False}, "/chats/8": {"name": "", "personal": True, "member_ids": [1, 2]},
+                   **{f"/messages?chat_id={c}&per=50": [] for c in (3, 8, 30, 31)}})
+    for where, title, sent in (({"thread": 9}, "в Пачку → awg, тред «Статус»", {"entity_type": "thread", "entity_id": 9}),
+                               ({"chat": 8}, "в Пачку → Аня К, личка", {"entity_type": "discussion", "entity_id": 8, "parent_message_id": 7})):
+        await call("propose_pachca", text="ок", reply_to=7, **where)
+        row = (await actions.q("SELECT * FROM pending_actions ORDER BY id DESC LIMIT 1"))[0]
+        assert row["summary"] == title, row
+        assert await actions.execute(row) == "выполнено" and SENT.pop() == ("/messages", {**sent, "content": "ок"})
+    # Ответил сам: в треде и личке — любым сообщением после вопроса, в общем чате — ответом на него или в треде под ним.
+    said = lambda i, u, to=None: {"id": i, "user_id": u, "content": f"с{i}", "parent_message_id": to}
+    for where, chat, no, yes in (({"thread": 9}, 30, [said(6, 1), said(8, 2)], said(9, 1)), ({"chat": 8}, 8, [said(6, 1)], said(9, 1)),
+                                 ({"chat": 3}, 3, [said(12, 1)], said(13, 1, 7)), ({"chat": 3}, 31, [], said(14, 1))):
+        key = f"/messages?chat_id={chat}&per=50"
+        for PACHCA[key], want in ((no, "pending"), ([*no, yes], "answered"), ([], "pending")):
+            got = json.loads((await call("propose_pachca", text="ещё", reply_to=7, **where))[1])
+            assert got["status"] == want, (where, chat, want, got)
+    # Чтение при обрыве повторяется; отправка — только если сервер закрыл соединение, не ответив.
+    PACHCA["/messages"] = {}
+    row = (await actions.q("SELECT * FROM pending_actions ORDER BY id DESC LIMIT 1"))[0]
+    row["payload"]["reply_to"] = 0
+    for how, tries, note in (("drop", 2, "выполнено"), ("half", 1, "ошибка: Пачка не ответила, сообщение могло уйти — проверь чат")):
+        BROKEN[:], SEEN[:] = [how], []
+        assert (await call("read_pachca", path="/profile"))[1] == '{"id": 1}' and len(SEEN) == 2, SEEN
+        BROKEN[:], SEEN[:] = [how], []
+        assert await actions.execute(row) == note and len(SEEN) == tries, (how, SEEN)
+
+
+async def calendar_(call):
+    ev = lambda uid, start, end, *more: "\r\n".join(["BEGIN:VEVENT", f"UID:{uid}", "DTSTAMP:20261201T000000Z", f"DTSTART:{start}",
+                                                     f"DTEND:{end}", f"SUMMARY:{uid}", *more, "END:VEVENT"])
+    ics = lambda *e: "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:x", *e, "END:VCALENDAR", ""]).encode()
+    me = "ATTENDEE;PARTSTAT={}:mailto:me@acme.dev"
+    day = lambda n, t: f"{calendar.datetime.now(calendar.UTC) + calendar.timedelta(days=n):%Y%m%d}T{t}00Z"
+    # Повторы развёрнуты, перенос одной встречи виден на новом времени, отклонённого нет.
+    daily = [ev("daily", day(1, "1115"), day(1, "1130"), "RRULE:FREQ=DAILY;COUNT=5", me.format("ACCEPTED")),
+             ev("daily", day(2, "1400"), day(2, "1415"), f"RECURRENCE-ID:{day(2, '1115')}", me.format("NEEDS-ACTION"))]
+    call_ = ev("call", day(1, "0900"), day(1, "1000"), "DESCRIPTION:https://meet.google.com/abc", me.format("NEEDS-ACTION"))
+    ICS.update({"": ics(*daily, ev("no", day(1, "1000"), day(1, "1100"), me.format("DECLINED")), call_), "call": ics(call_), "daily": ics(*daily)})
+    got = json.loads((await call("read_calendar", account="acme", days=3))[1])
+    assert [(e["uid"], e["start"][11:16]) for e in got][:3] == [("call", "09:00"), ("daily", "11:15"), ("daily", "14:00")], got
+    assert got[0]["my_status"] == "NEEDS-ACTION" and got[0]["url"] == "https://meet.google.com/abc"
+    assert "11:15:00" in got[2]["id"]  # id — по исходному времени: перенос узнаётся
+
+    async def edit(**a):
+        err, text = await call("edit_calendar", account="acme", **a)
+        return text if err else json.loads(text)
+    await edit(uid="call", accept=True)
+    await edit(uid="daily", accept=True)
+    assert b"PARTSTAT=ACCEPTED" in ICS["call"] and b"SUMMARY:call" in ICS["call"] and b"NEEDS-ACTION" not in ICS["daily"]
+    uid = (await edit(title="Созвон", start="2026-12-28T12:00:00+03:00", end="2026-12-28T12:30:00+03:00"))["saved"]
+    assert "SUMMARY:Созвон".encode() in ICS[uid] and b"DTSTART:20261228T090000Z" in ICS[uid]
+    await edit(uid=uid, start="2026-12-22T15:00:00+03:00", end="2026-12-22T16:00:00+03:00")
+    assert b"DTSTART:20261222T120000Z" in ICS[uid], ICS[uid]
+    for why, bad in (("приглашения нет", {"uid": uid, "accept": True}), ("повторяющееся", {"uid": "daily", "title": "x"}),
+                     ("смещение", {"uid": "call", "start": "2026-12-22T15:00:00"}), ("нужен uid", {"delete": True})):
+        assert why in await edit(**bad), bad
+    await edit(uid=uid, delete=True)
+    assert uid not in ICS
+
+
+async def test():
+    await box.network()
+    await gateway.start()
+    await actions.init()
+    token = gateway.issue("day", {"telegram": {}, "pachca": {}, "calendar": {"accounts": ["acme"], "write": ["acme"]}})
+    call = lambda name, **a: box.tool(token, name, **a)
+    await telegram_(call)
+    await pachca_(call)
+    await calendar_(call)
+    # Ключ — по имени агента: у другого доступа нет. Права на запись в календарь — отдельно.
+    other = gateway.issue("shop-dev", {"telegram": {}, "calendar": {"accounts": ["acme"]}})
+    err, text = await box.tool(other, "read_telegram", chat=5)
+    assert err and "TELEGRAM_SHOP_DEV_KEY" in text, text
+    err, text = await box.tool(other, "edit_calendar", account="acme", title="t")
+    assert err and "calendar.write" in text, text
+
+box.run(test)

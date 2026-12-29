@@ -11,7 +11,7 @@ jobs:
       - run: |
           docker build -t $REPO/belkabox .
           docker build -t $REPO/belkabox-incus -f incus/Dockerfile .
-      - run: for t in tests/test_*.py; do docker run --rm -v "$PWD:/t:ro" -w /t -e PYTHONPATH=src $REPO/belkabox python3 "$t"; done
+      - run: tests/run.sh $REPO/belkabox
       - run: |
           echo "${{ github.token }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
           for i in belkabox belkabox-incus; do

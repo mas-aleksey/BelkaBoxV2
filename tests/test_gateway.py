@@ -1,161 +1,150 @@
-"""Gateway без сети наружу: python3 tests/test_gateway.py. Токен, список инструментов, права."""
+"""Gateway и браузер агента: токен прогона, протокол MCP, видимость инструментов, CDP до Chromium через контейнер, окно и сон."""
 
 import asyncio
 import json
-import sys
-import types
-from pathlib import Path
 
-from aiohttp.test_utils import TestClient, TestServer
+import aiohttp
+from aiohttp import web
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-import gateway  # noqa: E402
+import box
+from box import BOXES, GATEWAY, PANEL, agent, tool, until
 
+import browser
+import gateway
 
-@gateway.tool("mail", "тестовый инструмент с правами")
-async def read_box(ctx, args):
-    gateway.require(ctx, "mail", "accounts", args["box"])
-    return {"ok": args["box"]}
+DOMAINS = "permissions: {browser: {allowed_domains: [%s]}}\n"
+agent("w", "parcels", DOMAINS % "dhl.com, '*.dhl.com'")
+agent("w", "shop", DOMAINS % "'*'")
+agent("w", "bare")
+box.write("w/workspace.yaml", "title: W\n")
 
-
-async def main():
-    c = TestClient(TestServer(gateway.app()))
-    await c.start_server()
-
-    async def rpc(token, method, params=None, id=1):
-        r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": id, "method": method, "params": params or {}},
-                         headers={"Authorization": f"Bearer {token}"})
-        return r.status, (await r.json()) if r.status != 202 else None
-
-    # Чужой токен — 401.
-    assert (await rpc("x", "tools/list"))[0] == 401
-    bare = gateway.issue("bare", {})
-    box = gateway.issue("box", {"mail": {"accounts": ["gmail", "work-*"]}})
-    s, r = await rpc(bare, "initialize", {"protocolVersion": "2025-06-18"})
-    assert r["result"]["capabilities"] == {"tools": {}}, r
-    # Уведомление — 202 без тела.
-    r = await c.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-                     headers={"Authorization": f"Bearer {bare}"})
-    assert r.status == 202
-    # Без раздела mail инструмент не виден и не вызывается.
-    assert [t["name"] for t in (await rpc(bare, "tools/list"))[1]["result"]["tools"]] == ["whoami"]
-    s, r = await rpc(bare, "tools/call", {"name": "read_box", "arguments": {"box": "gmail"}})
-    assert "PermissionDenied" in r["error"]["message"], r
-    # С разделом — шаблоны: gmail и work-* можно, acme нельзя.
-    names = [t["name"] for t in (await rpc(box, "tools/list"))[1]["result"]["tools"]]
-    assert names == ["whoami", "read_box"], names
-    for b, ok in (("gmail", True), ("work-1", True), ("acme", False)):
-        r = (await rpc(box, "tools/call", {"name": "read_box", "arguments": {"box": b}}))[1]["result"]
-        assert bool(r.get("isError")) != ok, (b, r)
-    r = (await rpc(box, "tools/call", {"name": "whoami"}))[1]["result"]
-    me = json.loads(r["content"][0]["text"])
-    assert me["agent"] == "box" and me["tools"] == {"всем": ["whoami"], "mail": ["read_box"]}, me
-    # Отозванный токен — 401.
-    gateway.revoke(box)
-    assert (await rpc(box, "tools/list"))[0] == 401
-    await c.close()
-    await browser()
-    print("ok")
+# В «контейнере» нет systemd и socat: socat — настоящая труба до порта, systemctl только запоминает команду.
+for name, text in {"systemctl": 'echo "$*" >>"$(dirname "$0")/units"', "socat": '''exec python3 -c '
+import os, socket, sys, threading
+s = socket.create_connection(sys.argv[1].split(",")[0].split(":")[1:])
+def pipe(read, write):
+    while d := read(65536):
+        write(d)
+    os._exit(0)
+threading.Thread(target=pipe, args=(lambda n: os.read(0, n), s.sendall)).start()
+pipe(s.recv, lambda d: os.write(1, d))
+' "$2"'''}.items():
+    (box.BIN / name).write_text(f"#!/bin/sh\n{text}\n")
+    (box.BIN / name).chmod(0o755)
 
 
-class Pipe:
-    """Вместо Incus.spawn: поток socat — обычное соединение с localhost."""
-    def __init__(self, r, w):
-        self.r, self.w = r, w
-
-    async def write(self, data):
-        self.w.write(data)
-
-    async def chunks(self):
-        while data := await self.r.read(65536):
-            yield data
-
-    async def kill(self):
-        self.w.close()
+async def rpc(token, method, params=None, status=200, **kw):
+    async with aiohttp.ClientSession() as s, s.post(f"{GATEWAY}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}, **kw},
+                                                    headers={"Authorization": f"Bearer {token}"}) as r:
+        assert r.status == status, (method, r.status)
+        return await r.json()
 
 
-async def browser():
-    """CDP-прокси: браузер — агента из токена, адрес вебсокета — через прокси, отзыв рвёт сокет; сон — без подключений."""
-    import aiohttp
-    from aiohttp import web
+async def protocol():
+    await rpc("x", "tools/list", status=401)
+    bare, mail = gateway.issue("bare", {}), gateway.issue("m", {"mail": {}})
+    assert (await rpc(bare, "initialize", {"protocolVersion": "2025-06-18"}))["result"]["capabilities"] == {"tools": {}}
+    assert (await rpc(bare, "нет такого"))["error"]["code"] == -32601
+    async with aiohttp.ClientSession() as s, s.post(f"{GATEWAY}/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                                                    headers={"Authorization": f"Bearer {bare}"}) as r:
+        assert r.status == 202  # уведомление ответа не ждёт
+    # Инструменты раздела видны и вызываются только с правом на него.
+    names = [[t["name"] for t in (await rpc(t, "tools/list"))["result"]["tools"]] for t in (bare, mail)]
+    assert names[0] == ["whoami"] and "read_message" in names[1] and "list_chats" not in names[1], names
+    err, text = await tool(bare, "read_message", account="gmail")
+    assert err and "PermissionDenied" in text, text
+    err, text = await tool(mail, "whoami")
+    me = json.loads(text)
+    assert me["agent"] == "m" and me["tools"]["всем"] == ["whoami"] and set(me["tools"]) == {"всем", "mail"}, me
+    gateway.revoke(mail)
+    await rpc(mail, "tools/list", status=401)
 
-    b = gateway.browser
-    kept, killed = [], []
 
-    async def version(req):
-        assert req.host == "localhost"  # чужой Host Chromium отвергает
-        return web.json_response({"webSocketDebuggerUrl": "ws://localhost/devtools/browser/abc"})
+async def version(req):
+    assert req.host == "localhost"  # чужой Host Chromium отвергает
+    return web.json_response({"webSocketDebuggerUrl": "ws://localhost/devtools/browser/abc"})
 
-    async def devtools(req):
-        ws = web.WebSocketResponse()
-        await ws.prepare(req)
-        async for m in ws:
-            await ws.send_str("echo " + m.data)
-        return ws
 
-    up = web.Application()
-    up.router.add_get("/json/version", version)
-    up.router.add_get("/devtools/{tail:.*}", devtools)
-    upc = TestClient(TestServer(up))
-    await upc.start_server()
+async def devtools(req):
+    ws = web.WebSocketResponse()
+    await ws.prepare(req)
+    async for m in ws:
+        await ws.send_str("echo " + m.data)
+    return ws
 
-    async def ensure(agent):
-        kept.append(agent)
-        return f"browser-{agent}"
 
-    class Inc:
-        async def spawn(self, box, cmd, env, cwd):
-            return Pipe(*await asyncio.open_connection("127.0.0.1", upc.port))
+async def vnc(r, w):
+    w.write(b"RFB 003.008\n" + await r.read(100))
 
-        async def names(self):
-            return ["keep-x", "browser-shop", "browser-parcels"]
 
-        async def exec(self, *a):
-            return 0, "", ""
+def settings(name):
+    return (box.TMP / f"rootfs/browser-{name}/etc/browser.env").read_text()
 
-        async def kill(self, box):
-            killed.append(box)
 
-    sys.modules["incus"] = types.SimpleNamespace(Incus=Inc)
-    b.INC, b.ensure = Inc(), ensure
-    c = TestClient(TestServer(gateway.app()))
-    await c.start_server()
-    nob = gateway.issue("bare", {})
-    tok = gateway.issue("parcels", {"browser": {"allowed_domains": ["dhl.com", "*.dhl.com"]}})
-    assert (await c.get(f"/cdp/{nob}/json/version")).status == 401
-    info = await (await c.get(f"/cdp/{tok}/json/version/")).json()
-    assert info["webSocketDebuggerUrl"].endswith(f"/cdp/{tok}/devtools/browser/abc"), info
-    assert set(kept) == {"parcels"}, kept
+async def chromium():
+    await box._serve(browser.CDP, web.get("/json/version", version), web.get("/devtools/{tail:.*}", devtools))
+    await asyncio.start_server(vnc, "127.0.0.1", browser.VNC)
+    bare, tok = gateway.issue("bare", {}), gateway.issue("parcels", {"browser": {}})
+    async with aiohttp.ClientSession() as s:
+        async def get(token):
+            async with s.get(f"{GATEWAY}/cdp/{token}/json/version/") as r:
+                return r.status, r.status == 200 and await r.json()
+
+        assert (await get(bare))[0] == 401 and not [n for n in BOXES if n.startswith("browser-")]
+        # Браузер поднимается с приходом агента: свой контейнер, домены — правилами, адрес вебсокета — через Gateway.
+        assert await get(tok) == (200, {"webSocketDebuggerUrl": f"ws://{GATEWAY[7:]}/cdp/{tok}/devtools/browser/abc"})
+        assert 'RULES="MAP * ~NOTFOUND , EXCLUDE dhl.com , EXCLUDE *.dhl.com"' in settings("parcels"), settings("parcels")
+        try:
+            await s.ws_connect(f"{GATEWAY}/cdp/{tok}/devtools/..%2Fjson%2Fnew")
+            raise AssertionError("обход ../ прошёл")
+        except aiohttp.WSServerHandshakeError as e:
+            assert e.status == 400, e.status
+        ws = await s.ws_connect(f"{GATEWAY}/cdp/{tok}/devtools/browser/abc")
+        await ws.send_str("hi")
+        assert await ws.receive_str() == "echo hi"
+
+        # Окно браузера в панели — только со своей страницы и только у агента с браузером.
+        window = lambda name, origin: s.ws_connect(f"{PANEL}/{name}/browser/websockify", origin=origin)
+        for name, origin, status in (("shop", "https://evil.example", 403), ("bare", PANEL, 404)):
+            try:
+                await window(name, origin)
+                raise AssertionError(name)
+            except aiohttp.WSServerHandshakeError as e:
+                assert e.status == status, (name, e.status)
+        view = await window("shop", PANEL)
+        await view.send_bytes(b"hello")
+        got = b""
+        while len(got) < 17:
+            got += await view.receive_bytes()
+        assert got == b"RFB 003.008\nhello" and 'RULES=""' in settings("shop")
+        await view.close()
+
+        # Засыпает только тот, у кого нет подключений и вышел срок; конец прогона рвёт его подключение.
+        browser.TTL["browser-parcels"] = 0
+        await browser.sleep_idle()
+        assert {"browser-parcels", "browser-shop"} <= set(BOXES)
+        gateway.revoke(tok)
+        assert (await ws.receive()).type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+        assert (await get(tok))[0] == 401
+        await until(lambda: not browser.OPEN["browser-parcels"])
+        await browser.sleep_idle()
+        assert "browser-parcels" not in BOXES and "browser-shop" in BOXES
+        assert (box.BIN / "units").read_text().split("\n")[-2] == "stop chromium"  # профиль дописан до удаления
+
+
+def domains():
+    assert browser.rules(["*"]) == "" and browser.rules([]) == "MAP * ~NOTFOUND"
     try:
-        await c.ws_connect(f"/cdp/{tok}/devtools/..%2Fjson%2Fnew")
-        raise AssertionError("обход ../ прошёл")
-    except aiohttp.WSServerHandshakeError as e:
-        assert e.status == 400, e.status
-    ws = await c.ws_connect(f"/cdp/{tok}/devtools/browser/abc")
-    await ws.send_str("hi")
-    assert (await ws.receive_str()) == "echo hi"
-    b.TTL["browser-parcels"] = 0  # у browser-shop срок по умолчанию — не уснёт
-    await b.sleep_idle()
-    assert not killed, "усыпил с открытым подключением"
-    gateway.revoke(tok)
-    assert (await ws.receive()).type in (gateway.aiohttp.WSMsgType.CLOSE, gateway.aiohttp.WSMsgType.CLOSED)
-    assert (await c.get(f"/cdp/{tok}/json/version")).status == 401
-    for _ in range(50):
-        if not b.OPEN["browser-parcels"]:
-            break
-        await asyncio.sleep(0.1)
-    await b.sleep_idle()
-    assert killed == ["browser-parcels"], killed
-    await c.close()
-    await upc.close()
-    # Домены → правила резолвера; шаблон с запятой дописал бы своё правило.
-    assert b.rules(["*"]) == "" and b.rules([]) == "MAP * ~NOTFOUND"
-    assert b.rules(["dhl.com", "*.dhl.com"]) == "MAP * ~NOTFOUND , EXCLUDE dhl.com , EXCLUDE *.dhl.com"
-    try:
-        b.rules(["evil.com , EXCLUDE a.dhl.com"])
+        browser.rules(["evil.com , EXCLUDE a.dhl.com"])  # запятая дописала бы своё правило
         raise AssertionError("правило в шаблоне прошло")
     except ValueError:
         pass
 
 
-asyncio.run(main())
+async def test():
+    domains()
+    await box.start()
+    await protocol()
+    await chromium()
+
+box.run(test)

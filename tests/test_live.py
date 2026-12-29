@@ -1,306 +1,240 @@
-"""Живые процессы разговора без Incus и без модели: python3 tests/test_live.py.
-
-Фейковый процесс отвечает на каждое сообщение stdin как claude stream-json: init, поток текста, result.
-"""
+"""Разговор с главным агентом через панель: живые процессы, очередь, остановка, лимит, фоновые задачи, сон и пробуждение."""
 
 import asyncio
 import json
-import os
-import sys
-import tempfile
-import types
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-tmp = Path(tempfile.mkdtemp())
-os.environ.update(WORKSPACES_DIR=str(tmp))
-(tmp / "w").mkdir()
+import box
+from box import BOXES, MADE, REFUSE, Tab, api, until, write
 
-import actions  # noqa: E402
-import agents  # noqa: E402
-import flows  # noqa: E402
-import live  # noqa: E402
-import threads  # noqa: E402
+import agents
+import live
+import threads
 
-CFG = {"main": True, "resident": False, "dm": False, "notes": [], "limits": {"timeout_sec": 5, "max_turns": 3, "memory_mb": 512},
-       "access": None, "model": "haiku", "effort": None, "workspace": "w", "permissions": {}, "prompt": "P",
-       "state": Path("/nonexistent")}
-THREADS, DONE, PROCS, KEEPS = {}, [], [], []
-BUSY = []  # просили ли keep не трогать контейнер
-DOWN = []  # непустой — контейнер не поднимается
-FREE = [2048]  # свободно в keep-контейнере, МБ
+MAIN = "main: {limits: {timeout_sec: %d}}\n"
+write("w/workspace.yaml", MAIN % 60)
+
+ASKED: list[dict] = []
+GATES: dict[str, asyncio.Event] = {}  # текст → ответ ждёт, пока тест не откроет
+REPLY: dict[str, list] = {}  # текст → ответы по порядку; кончились — «ответ: <текст>»
 
 
-class Proc:
-    def __init__(self, cmd):
-        self.cmd, self.got, self.err, self.q = cmd, [], "", asyncio.Queue()
-        self.limited = False
-        self.session = cmd[cmd.index("--resume") + 1] if "--resume" in cmd else None
-        PROCS.append(self)
-
-    async def write(self, data):
-        m = json.loads(data)
-        self.got.append(m)
-        if m.get("request", {}).get("subtype") == "interrupt":  # как claude: оборванный ход — result с ошибкой
-            return self.q.put_nowait({"type": "result", "subtype": "error_during_execution", "is_error": True})
-        if m.get("request", {}).get("subtype") == "stop_task":
-            return self.tasks()
-        if m["type"] != "user":
-            return
-        self.session = self.session or f"s{PROCS.index(self) + 1}"
-        self.init()
-        text = m["message"]["content"]
-        if text.endswith("лимит") and not self.limited:  # первый раз — 429 от API, повтор проходит
-            self.limited = True
-            return self.q.put_nowait({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429,
-                                      "result": "API Error: Request rejected (429)"})
-        if text.endswith("умри"):
-            return self.q.put_nowait(None)
-        self.q.put_nowait({"type": "stream_event", "event": {"type": "message_start"}})
-        for w in ("о", "к"):
-            self.q.put_nowait({"type": "stream_event",
-                               "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": w}}})
-        if text.endswith("фоном"):
-            self.tasks("local_bash", "local_agent")
-        if text.endswith("долго"):
-            return  # ответа нет, пока не остановят
-        if text.endswith("медленно"):
-            await asyncio.sleep(0.2)  # следующее сообщение приходит, пока этот ход идёт
-        self.q.put_nowait({"type": "result", "subtype": "success", "result": f"ответ:{text[-6:]}"})
-        if text.endswith("подсказка"):
-            self.q.put_nowait({"type": "prompt_suggestion", "suggestion": " покажи логи "})
-
-    def init(self):
-        self.q.put_nowait({"type": "system", "subtype": "init", "session_id": self.session})
-
-    def tasks(self, *types):
-        self.q.put_nowait({"type": "system", "subtype": "background_tasks_changed",
-                           "tasks": [{"task_id": t, "task_type": t} for t in types]})
-
-    async def chunks(self):
-        while (e := await self.q.get()) is not None:
-            yield (json.dumps(e) + "\n").encode()
-
-    async def close(self):
-        self.q.put_nowait(None)
-
-    kill = close
+async def model(req):
+    ASKED.append(req)
+    if g := GATES.get(req["text"]):
+        await g.wait()
+    return REPLY[req["text"]].pop(0) if REPLY.get(req["text"]) else f"ответ: {req['text']}"
 
 
-class Incus:
-    async def keep(self, agent, memory, files, disks, network=None, image="agent-base", busy=False):
-        if DOWN:
-            raise RuntimeError(DOWN[0])
-        KEEPS.append(memory)
-        BUSY.append(busy)
-        return "keep-" + agent
-
-    async def memory(self, name):
-        return (2048 - FREE[0]) * 2**20, 2048 * 2**20
-
-    async def spawn(self, name, cmd, env, cwd):
-        return Proc(cmd)
+async def send(text, tid=None, **opts):
+    return (await api("POST", "/api/send", json={"text": text, "agent": "w", **({"thread": tid} if tid else {}), **opts}))["thread"]
 
 
-sys.modules["incus"] = types.SimpleNamespace(Incus=Incus)
-agents.load = lambda n: dict(CFG)
-agents.REREAD = float("inf")  # каталог моделей — в сеть
-agents.access = lambda n: {"kind": "key", "key": "k", "url": "https://pool.example:8443", "host": "pool.example"}
-agents.plan = lambda a, key, token: {"env": {}, "files": {}, "disks": {}, "flags": ["--model", a["model"]], "cwd": "/workspace",
-                                         "network": None, "image": "agent-base"}
+async def settled(tid, status="ok"):
+    """Дождаться итога хода и вернуть разговор."""
+    async def over():
+        t = await threads.get(tid)
+        return not live.queued(tid) and t["status"] != "running" and t
+    t = await until(over)
+    assert t["status"] == status, t
+    return t
 
 
-async def save(tid, agent, thread, session, status):
-    tid = tid or len(THREADS) + 1
-    t = THREADS.setdefault(tid, {"id": tid, "agent": agent, "session": None})
-    t["session"] = session or t["session"]
-    t["status"] = status
+async def talk(text, tid=None, status="ok", **opts):
+    tid = await send(text, tid, **opts)
+    await settled(tid, status)
     return tid
 
 
-threads.save, threads.get = save, lambda tid: asyncio.sleep(0, THREADS.get(tid))
-threads.topic = lambda a: asyncio.sleep(0, 7)
-actions.take_edits = lambda s, text: asyncio.sleep(0, text)
-flows.deliver = lambda tid, name, r, reply_to, quiet: asyncio.sleep(0, DONE.append((tid, r, reply_to, quiet)))
-DRAFTS_SEEN = []
+async def asked(text, n=1):
+    return (await until(lambda: len(x := [r for r in ASKED if r["text"] == text]) >= n and x))[-1]
 
 
-async def until(cond):
-    for _ in range(100):
-        if cond():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"не дождались\n{DONE}\n{[p.got for p in PROCS]}")
+def pool():
+    return {c.tid for c in live.POOL["w"]}
 
 
-async def main():
-    orig = live.notify
-    live.notify = lambda: (DRAFTS_SEEN.append(dict(live.DRAFTS)), orig())
+async def running(n):
+    """В контейнере агента живы ровно n процессов claude — сами, а не по учёту коробки."""
+    await until(lambda: sum(p.returncode is None for p in BOXES["keep-w"]["procs"]) == n)
 
-    live.tidy("boss")  # warm_all ходит в базу — тут один tidy
-    await until(lambda: len(PROCS) == 1)
-    spare = PROCS[0]
-    assert KEEPS == [live.KEEP_MB] and BUSY == [False], (KEEPS, BUSY)
 
-    # Новый разговор — в запасной процесс; PROMPT.md только перед первым сообщением.
-    tid = await live.send("boss", "привет", quiet=True, opts={"model": "haiku"})
-    await until(lambda: len(DONE) == 1)
-    assert DONE[0][0] == tid and DONE[0][1]["message"] == "ответ:привет" and DONE[0][3], DONE
-    assert DONE[0][1]["session"] == "s1" and THREADS[tid]["session"] == "s1", (DONE, THREADS)
-    assert spare.got[0]["message"]["content"] == "P\n\nСообщение человека:\nпривет", spare.got
-    assert any(d.get(tid) == "ок" for d in DRAFTS_SEEN), DRAFTS_SEEN
-    assert tid not in live.DRAFTS
-    await until(lambda: len(PROCS) == 2)  # взятый запасной — на его место новый
+def gate(text):
+    GATES[text] = asyncio.Event()
+    return GATES[text]
 
-    # Тот же разговор — тот же процесс, без префикса; смена модели — set_model, effort None не трогается.
-    await live.send("boss", "ещё", tid, reply_to=9, opts={"model": "sonnet", "effort": None})
-    await until(lambda: len(DONE) == 2)
-    assert spare.got[1]["request"] == {"subtype": "set_model", "model": "sonnet"}, spare.got
-    assert spare.got[2]["message"]["content"] == "ещё" and DONE[1][2] == 9 and not DONE[1][3], spare.got
-    assert len(PROCS) == 2
 
-    # Сообщения разговора по одному: второе — в stdin после result первого.
-    DONE.clear()
-    await live.send("boss", "медленно", tid)
-    assert live.queued(tid) == ["медленно"] and live.starting(tid)  # claude ещё не взял — ждёт в полосе
-    await live.send("boss", "вдогонку", tid)
-    await asyncio.sleep(0.05)
-    assert live.queued(tid) == ["вдогонку"] and not live.starting(tid), live.queued(tid)
-    assert [m["message"]["content"] for m in spare.got if m["type"] == "user"][-1] == "медленно"
-    await until(lambda: len(DONE) == 2)
-    assert [d[1]["message"] for d in DONE] == ["ответ:дленно", "ответ:огонку"], DONE
+async def conversation():
+    # Новый разговор открывается сразу, ответ виден, пока пишется; процесс один на разговор.
+    REPLY["привет"] = [{"result": "здравствуй", "pause": 1.5, "hint": " покажи логи "}]
+    tid = await send("привет")
+    tab = Tab(tid)
+    await until(lambda: tab.draft == "здравствуй")
+    t = await settled(tid)
+    await until(lambda: tab.draft == "" and [(x["role"], x["text"]) for x in tab.feed] == [("prompt", "привет"), ("agent", "здравствуй")])
+    await until(lambda: tab.meta["hint"] == "покажи логи" and tab.meta["thread"]["session"] == t["session"])
+    first = ASKED[-1]
+    assert first["cwd"] == "/workspace" and "--resume" not in first["argv"]
 
-    # Подсказка следующей реплики приходит после result и живёт до начала следующего хода.
-    DONE.clear()
-    await live.send("boss", "подсказка", tid)
-    await until(lambda: live.HINTS.get(tid) == "покажи логи")
-    await live.send("boss", "дальше", tid)
-    await until(lambda: len(DONE) == 2)
-    assert tid not in live.HINTS, live.HINTS
+    # Модель и effort панели — командами тому же процессу; повтор того же выбора команд не шлёт.
+    n = len(ASKED)
+    for text in ("ещё", "и ещё"):
+        await talk(text, tid, model="opus", effort="low")
+    got = ASKED[n:]
+    assert [json.loads(r["text"][8:]) for r in got if r["text"].startswith("control")] == [
+        {"subtype": "set_model", "model": "opus"}, {"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}], got
+    assert {r["pid"] for r in got} == {first["pid"]} and (await threads.get(tid))["session"] == t["session"]
+    await until(lambda: tab.meta["hint"] == "")
+    return tid, tab
 
-    # Ответ API 429: ошибка в разговор не уходит, тот же ход повторяется через agents.PAUSE.
-    DONE.clear()
-    live.agents.PAUSE = 0.05
-    await live.send("boss", "лимит", tid)
-    await until(lambda: len(DONE) == 1)
-    assert DONE[0][1]["message"] == "ответ:лимит" and DONE[0][1]["status"] == "ok", DONE
-    assert sum(m["message"]["content"] == "лимит" for p in PROCS for m in p.got if m["type"] == "user") == 2
 
-    # Остановка во время паузы после 429: ход не повторяется, итог — «остановлен».
-    DONE.clear()
-    live.agents.PAUSE = 0.2
-    for p in PROCS:
-        p.limited = False
-    await live.send("boss", "лимит", tid)
-    await asyncio.sleep(0.05)
-    sent = sum(m["type"] == "user" for p in PROCS for m in p.got)
-    assert await live.interrupt(tid)
-    await until(lambda: len(DONE) == 1)
-    assert DONE[0][1]["message"] == "⏹ Ход остановлен." and sum(m["type"] == "user" for p in PROCS for m in p.got) == sent, DONE
+async def queue(tid, tab):
+    # Сообщения — по одному; остановка обрывает только текущий ход, очередь идёт дальше сама.
+    for stopped in (False, True):
+        ASKED.clear()
+        g = gate("долго")
+        await send("долго", tid)
+        await asked("долго")
+        await send("раз", tid)
+        await send("два", tid)
+        await until(lambda: tab.meta["queued"] == ["раз", "два"] and tab.meta["thread"]["status"] == "running")
+        assert len(ASKED) == 1
+        if stopped:
+            assert [await api("POST", f"/api/threads/{tid}/stop") for _ in range(2)] == [{"ok": True}, {"ok": False}]
+        else:
+            g.set()
+        await settled(tid)
+        assert [r["text"] for r in ASKED] == ["долго", "раз", "два"], ASKED
+        g.set()
+    await until(lambda: tab.meta["queued"] == [] and tab.feed[-1]["text"] == "ответ: два")
+    assert await api("POST", f"/api/threads/{tid}/stop") == {"ok": False}
 
-    # Остановка обрывает только текущий ход: очередь видна панели и идёт дальше сама.
-    DONE.clear()
-    await live.send("boss", "долго", tid)
-    await live.send("boss", "раз", tid)
-    await live.send("boss", "два", tid)
-    await asyncio.sleep(0.05)
-    assert live.queued(tid) == ["раз", "два"], live.queued(tid)
-    assert await live.interrupt(tid) and not await live.interrupt(tid)  # повтор не шлёт второй interrupt
-    await until(lambda: len(DONE) == 3)
-    assert [d[1]["message"] for d in DONE] == ["⏹ Ход остановлен.", "ответ:раз", "ответ:два"], DONE
-    assert DONE[0][1]["status"] == "ok" and live.queued(tid) == [] and not await live.interrupt(tid)
 
-    # Второй новый разговор — в новый запасной; потолка в два процесса нет: живы оба разговора и запасной.
-    DONE.clear()
-    t2 = await live.send("boss", "другой")
-    await until(lambda: len(DONE) == 1 and len(PROCS) == 3)
-    chats = lambda: {c.tid: c for c in live.POOL["boss"]}
-    assert set(chats()) == {tid, t2, None}, chats()
+async def limited(tid):
+    # 429: тот же ход повторяется после паузы, человек ошибки не видит; остановили в паузе — повтора нет.
+    busy = {"is_error": True, "api_error_status": 429, "result": "API Error: 429"}
+    agents.PAUSE, REPLY["лимит"] = 0.5, [busy, busy]
+    await talk("лимит", tid)
+    assert len([r for r in ASKED if r["text"] == "лимит"]) == 3
+    REPLY["лимит"] = [busy]
+    await send("лимит", tid)
+    await until(lambda: live.chat_of(tid).turns[0].get("tries"))
+    assert await api("POST", f"/api/threads/{tid}/stop") == {"ok": True}
+    await settled(tid)
+    await asyncio.sleep(0.6)
+    assert len([r for r in ASKED if r["text"] == "лимит"]) == 4
 
-    # Тишина дольше IDLE_TTL — разговор засыпает, остальные живы.
-    chats()[tid].used -= live.IDLE_TTL + 1
+
+async def sleeping(tid):
+    # Второй разговор — рядом с первым и новым запасным. Молчащий засыпает по-настоящему и просыпается с памятью.
+    t2 = await talk("другой")
+    await until(lambda: pool() == {tid, t2, None})
+    await running(3)
+    live.chat_of(tid).used -= live.IDLE_TTL + 1
     live.sweep()
-    assert set(chats()) == {t2, None}, chats()
+    assert pool() == {t2, None}
+    await running(2)
+    session = (await threads.get(tid))["session"]
+    await talk("вернулся", tid)
+    r = await asked("вернулся")
+    assert r["session"] == session and r["argv"][-2:] == ["--resume", session], r["argv"]
+    return t2
 
-    # Фоновые задачи держат разговор: ни тишина, ни нехватка места, ни новый конфиг его не закрывают.
-    DONE.clear()
-    await live.send("boss", "фоном", t2)
-    await until(lambda: len(DONE) == 1)
-    chat, proc = chats()[t2], next(p for p in PROCS if p.session == chats()[t2].session)
-    assert live.tasks(t2) == ["local_bash", "local_agent"]
-    chat.used -= live.IDLE_TTL + 1
+
+async def background(tid, tab):
+    # Пока идёт фоновая задача, разговор не усыпить: ни тишиной, ни нехваткой места, ни новым конфигом.
+    REPLY["фоном"], g = [{"result": "запустил", "tasks": ["local_bash", "local_agent"]}], gate("фоновая задача")
+    await talk("фоном", tid)
+    pid, made = (await asked("фоном"))["pid"], len(MADE)
+    await until(lambda: tab.meta["tasks"] == ["local_bash", "local_agent"])
+    live.chat_of(tid).used -= live.IDLE_TTL + 1
     live.sweep()
-    assert not live.evict("boss") and live.bind("boss", t2, chat.session, "новый конфиг") is chat
-    live.Chat("boss", None, None)  # рядом работа — контейнер под новым конфигом не пересоздаётся
-    await until(lambda: BUSY[-1])
-    chat.used -= live.IDLE_TTL + 1
-    proc.tasks()  # кончились: тишина считается заново, claude ещё продолжит
-    await until(lambda: not live.tasks(t2))
-    live.sweep()
-    assert chats()[t2] is chat
+    while live.evict("w"):
+        pass
+    write("w/workspace.yaml", MAIN % 50)
+    await talk("ты тут?", tid)
+    await until(lambda: None in pool() and live.POOL["w"][-1].proc)
+    assert (await asked("ты тут?"))["pid"] == pid and len(MADE) == made
+    # Закончилась — claude продолжает сам, обычным ходом: сообщение человека ждёт его итога.
+    go_on = gate("задача закончилась")
+    g.set()
+    await asked("задача закончилась")
+    await until(lambda: tab.meta["thread"]["status"] == "running" and tab.meta["tasks"] == [])
+    await send("вдогонку", tid)
+    await until(lambda: tab.meta["queued"] == ["вдогонку"])
+    go_on.set()
+    await settled(tid)
+    await until(lambda: [x["text"] for x in tab.feed[-3:]] == ["ответ: задача закончилась", "вдогонку", "ответ: вдогонку"])
 
-    # claude продолжил сам — обычный ход: статус, очередь, итог туда же, черновик убран.
-    DONE.clear()
-    proc.init()
-    proc.q.put_nowait({"type": "stream_event", "event": {"type": "message_start"}})
-    await until(lambda: THREADS[t2]["status"] == "running")
-    await live.send("boss", "вдогонку", t2, reply_to=5)
-    assert live.queued(t2) == ["вдогонку"], live.queued(t2)
-    proc.q.put_nowait({"type": "result", "subtype": "success", "result": "дождался"})
-    await until(lambda: len(DONE) == 2)
-    assert [(d[1]["message"], d[2]) for d in DONE] == [("дождался", None), ("ответ:огонку", 5)], DONE
-    assert t2 not in live.DRAFTS
+    # Затихло — новый конфиг: тот же разговор в новом процессе.
+    await talk("после правки", tid)
+    r = await asked("после правки")
+    assert r["pid"] != pid and "--resume" in r["argv"], r
 
-    # «Стоп» без хода — остановить фоновые задачи; нечего останавливать — False.
-    proc.tasks("local_bash")
-    await until(lambda: live.tasks(t2))
-    assert await live.interrupt(t2) and proc.got[-1]["request"] == {"subtype": "stop_task", "task_id": "local_bash"}
-    await until(lambda: not live.tasks(t2))
-    assert not await live.interrupt(t2)
+    # «Стоп» без хода останавливает фоновые задачи.
+    REPLY["фоном"], g = [{"result": "запустил", "tasks": ["local_bash"]}], gate("фоновая задача")
+    await talk("фоном", tid)
+    await until(lambda: tab.meta["tasks"] == ["local_bash"])
+    n = len([r for r in ASKED if r["text"] == "задача закончилась"])
+    assert await api("POST", f"/api/threads/{tid}/stop") == {"ok": True}
+    await until(lambda: tab.meta["tasks"] == [])
+    g.set()
+    assert await api("POST", f"/api/threads/{tid}/stop") == {"ok": False}
+    assert len([r for r in ASKED if r["text"] == "задача закончилась"]) == n
 
-    # Уснувший разговор — новый процесс с --resume его сессии.
-    DONE.clear()
-    await live.send("boss", "вернулся", tid)
-    await until(lambda: len(DONE) == 1)
-    assert PROCS[-1].session == "s1" and "--resume" in PROCS[-1].cmd, PROCS[-1].cmd
-    assert DONE[0][1]["message"] == "ответ:рнулся", DONE
 
-    # Памяти контейнера мало — новый процесс усыпляет самый давний простаивающий разговор (t2).
-    FREE[0] = 100
-    DONE.clear()
-    t3 = await live.send("boss", "третий")
-    await until(lambda: len(DONE) == 1 and t2 not in chats())
-    assert {tid, t3, None} <= set(chats()), chats()
-    FREE[0] = 2048
-
-    # Предохранитель MAX_LIVE: лишние простаивающие — в сон, запасной остаётся.
+async def room(tid):
+    # Памяти в контейнере мало или процессов слишком много — засыпает самый давний, запасной остаётся.
+    t2 = await talk("второй")
+    await talk("первый снова", tid)
+    await until(lambda: len(live.POOL["w"]) == 3 and all(c.proc for c in live.POOL["w"]))
+    box.MEMORY[0] = box.MEMORY[1] - 100 * 2**20
+    t3 = await talk("третий")
+    await until(lambda: t2 not in pool() and {tid, t3, None} == pool())
+    box.MEMORY[0] = 0
     live.MAX_LIVE = 2
-    live.tidy("boss")
-    assert len(live.POOL["boss"]) == 2 and None in chats(), chats()
+    live.tidy("w")
+    assert pool() == {t3, None}
     live.MAX_LIVE = 12
 
-    # Процесс умер посреди хода — ошибка в разговор, процесс из пула.
-    DONE.clear()
-    await live.send("boss", "умри", t2)
-    await until(lambda: len(DONE) == 1)
-    assert DONE[0][1]["status"] == "error" and "оборван" in DONE[0][1]["message"], DONE
-    assert all(c.tid != t2 for c in live.POOL["boss"])
 
-    # Запасной не поднялся — новому разговору он не достаётся.
-    DONE.clear()
-    next(c for c in live.POOL["boss"] if c.tid is None).stop()
-    DOWN.append("Incus лежит")
-    live.tidy("boss")
-    await asyncio.sleep(0.01)
-    DOWN.clear()
-    await live.send("boss", "после сбоя")
-    await until(lambda: len(DONE) == 1)
-    assert DONE[0][1]["message"] == "ответ:е сбоя", DONE
+async def broken(tid):
+    # Процесс умер — ошибка с его stderr в разговоре; следующее сообщение поднимает новый.
+    REPLY["умри"] = [{"die": "segfault"}]
+    t = await threads.get(await talk("умри", tid, "error"))
+    assert "Ответ оборван" in t["error"] and "segfault" in t["error"] and tid not in pool(), t
+    t = await threads.get(await talk("жив?", tid))
+    assert t["error"] is None
+    # Срок хода вышел — процесс снят, даже если он не отвечает.
+    write("w/workspace.yaml", MAIN % 1)
+    g = gate("завис")
+    t = await threads.get(await talk("завис", tid, "error"))
+    assert "Ответ оборван" in t["error"] and tid not in pool(), t
+    g.set()
+    write("w/workspace.yaml", MAIN % 60)
 
-    # Удалённый разговор — его процесс закрыт.
-    live.drop(tid)
-    assert all(c.tid != tid for c in live.POOL["boss"])
-    print("ok")
+    # Контейнер не поднялся — ошибка вместо вечного ожидания; неудавшийся запасной новому разговору не достаётся.
+    for c in list(live.POOL["w"]):
+        c.stop()
+    REFUSE["incus"] = lambda parts: "Incus лежит"
+    t = await threads.get(await talk("есть кто?", status="error"))
+    assert "Агент не запустился" in t["error"] and "Incus лежит" in t["error"], t
+    del REFUSE["incus"]
+    tid = await talk("после сбоя")
+    # Разговор удалён — процесса нет.
+    assert tid in pool()
+    await api("DELETE", f"/api/threads/{tid}")
+    assert tid not in pool()
 
 
-asyncio.run(main())
+async def test():
+    box.model = model
+    await box.start()
+    tid, tab = await conversation()
+    await queue(tid, tab)
+    await limited(tid)
+    await sleeping(tid)
+    await background(tid, tab)
+    await room(tid)
+    await broken(tid)
+
+box.run(test)

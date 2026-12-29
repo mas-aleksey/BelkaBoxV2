@@ -1,409 +1,293 @@
-"""Лента панели из jsonl сессии: человек без хвоста RESULT, агент — message из JSON, инструменты коротко.
+"""Панель через HTTP: лента и имена разговоров из журналов claude, файлы и их правка, воркспейсы, вложения, доступ."""
 
-Запуск: python3 tests/test_web.py.
-"""
-import asyncio
 import json
-import logging
-import sys
-import tempfile
-import types
-from pathlib import Path
+import os
+import shutil
+import socket
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+import aiohttp
 
-import agents  # noqa: E402
-import web  # noqa: E402
+import box
+from box import NAMING, WS, Tab, agent, api, idle, until, write
 
-agents.WS = Path(tempfile.mkdtemp())
-STATE, HOME = agents.staff("w") / "states" / "a", agents.staff("w") / "agents" / "a"
-agents.index = lambda: {"a": "w"}
-f = STATE / ".claude" / "projects" / "-x" / "s1.jsonl"
-f.parent.mkdir(parents=True)
-lines = [
-    {"type": "user", "message": {"content": "привет" + web.actions.TOLD + "#1 — отклонено" + agents.RESULT}},
-    {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "хм"},
-                                                  {"type": "tool_use", "name": "read_message", "input": {"uid": 1}}]}},
-    {"type": "user", "message": {"content": [{"type": "tool_result", "content": "письмо"}]}},
-    {"type": "assistant", "message": {"content": [{"type": "text", "text": json.dumps(
-        {"status": "ok", "message": "📦 DPD — посылка", "summary": "1 письмо"}, ensure_ascii=False)}]}},
-]
-f.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines))
-h = web.history("a", "s1")
-assert [(x["role"], x["text"]) for x in h] == [
-    ("prompt", "привет"), ("tool", '{"uid": 1}'), ("result", "письмо"), ("agent", "📦 DPD — посылка")], h
-assert web.history("a", None) == [] and web.history("a", "нет") == []
+import actions
+import agents
+import threads
+import web
 
-# Хвост: с оффсета только новое; недописанная строка ждёт, дописанная приходит.
-_, off = web.tail("a", "s1")
-with f.open("a") as h:
-    h.write("\n" + json.dumps({"type": "user", "message": {"content": "ещё"}}, ensure_ascii=False) + '\n{"type": "assi')
-new, off2 = web.tail("a", "s1", off)
-assert [x["text"] for x in new] == ["ещё"] and off2 < f.stat().st_size, (new, off2)
-with f.open("a") as h:
-    h.write('stant", "message": {"content": [{"type": "text", "text": "ок"}]}}\n')
-assert [x["text"] for x in web.tail("a", "s1", off2)[0]] == ["ок"]
-
-# Первое сообщение с маркером: промпт отдельно (панель сворачивает), текст человека — как реплика.
-f.with_name("s5.jsonl").write_text(json.dumps({"type": "user", "message": {"content": "ПРОМПТ\n\nСообщение человека:\nкупи"}},
-                                              ensure_ascii=False) + "\n")
-assert [(x["role"], x["text"]) for x in web.history("a", "s5")] == [("prompt", "ПРОМПТ"), ("user", "купи")]
-
-# Заголовок: текст после маркера, первая строка; без маркера — первая строка итога (message,
-# пустой — summary); итога нет — по расписанию.
-g = f.with_name("s2.jsonl")
-g.write_text(json.dumps({"type": "user", "message": {"content": "ПРОМПТ\n\nСообщение человека:\nкупи хлеб\nи молоко"
-                                                                 + agents.RESULT}}, ensure_ascii=False))
-assert web.title("a", "s2") == "купи хлеб", web.title("a", "s2")
-f.with_name("s3.jsonl").write_text(json.dumps({"type": "user", "message": {"content": "П\n\nНовое по проверке preflight:\n{}"}}))
-assert web.title("a", "s3", running=True) == "прогон идёт"  # не запоминается: итог ещё будет
-assert web.title("a", "s3") == "по расписанию"
-f.with_name("s4.jsonl").write_text('{"type": "us')
-assert web.title("a", "s4") == "…"
-assert web.title("a", "s1") == "📦 DPD — посылка" and web.title("a", None) == "…"
-f.with_name("s6.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in [
-    {"type": "user", "message": {"content": "П"}},
-    {"type": "assistant", "message": {"content": [{"type": "text", "text": "думаю\n" + json.dumps(
-        {"status": "ok", "message": "", "summary": "письмо исходящее\nвторая"}, ensure_ascii=False)}]}}]))
-assert web.title("a", "s6") == "письмо исходящее", web.title("a", "s6")
-# title итога — главнее и сообщения, и просьбы человека; пока прогон идёт — просьба.
-f.with_name("s8.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in [
-    {"type": "user", "message": {"content": "П\n\nСообщение человека:\nвозьми тикет"}},
-    {"type": "assistant", "message": {"content": [{"type": "text", "text": json.dumps(
-        {"status": "ok", "title": "ABC-7: MR открыт", "message": "Взял тикет", "summary": "с"}, ensure_ascii=False)}]}}]))
-assert web.title("a", "s8", running=True) == "возьми тикет"
-assert web.title("a", "s8") == "ABC-7: MR открыт", web.title("a", "s8")
-
-# Хвост прежней редакции RESULT тоже срезается.
-assert web.items({"type": "user", "message": {"content": "привет" + web.ASK + '{"status": старое'}})[0]["text"] == "привет"
-
-# Чат-агент: без маркера первое сообщение — от человека.
-f.with_name("s7.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in [
-    {"type": "user", "message": {"content": "как дела\nвторая"}},
-    {"type": "assistant", "message": {"content": [{"type": "text", "text": "хорошо"}]}}]))
-assert web.title("a", "s7", True) == "как дела", web.title("a", "s7", True)
-
-# Файлы обычного агента: /agent, /state, files/ воркспейса, разрешённые папки personal; скрытое, выход из корня и чужое — нет.
-from aiohttp import web as aw  # noqa: E402
-from aiohttp.test_utils import make_mocked_request  # noqa: E402
-
-import notes  # noqa: E402
-
-notes.ROOT = Path(tempfile.mkdtemp())
-HOME.mkdir(parents=True)
-(HOME / "PROMPT.md").write_text("промпт")
-(STATE / "lessons.md").write_text("урок")
-(agents.root("w") / "files").mkdir()
-(agents.root("w") / "files" / "brief.md").write_text("бриф")
-(agents.WS / "w" / "workspace.yaml").write_text("title: W\n")
-(notes.ROOT / "purchases").mkdir()
-(notes.ROOT / "purchases" / "x.md").write_text("покупка")
-(notes.ROOT / "family").mkdir()
-(notes.ROOT / "family" / "secret.md").write_text("нельзя")
-(STATE / "out").symlink_to(notes.ROOT / "family")
-agents.names = lambda: ["a"]
-agents.load = lambda n: {"notes": ["purchases"], "dir": HOME, "state": STATE, "workspace": "w", "resident": False,
-                         "main": False}
+ROOT = WS / "w/workspace"
+STATE = ROOT / "staff/states/a"
+AGENT = agent("w", "a", 'permissions: {notes: {read: [purchases]}}\ntrigger: {cron: "0 9 1 1 *"}\n', "промпт",
+              "import pathlib; print(pathlib.Path('/state/new').read_text(), end='')")
+write("w/workspace.yaml", "title: W\nnotes: {read: [purchases]}\nmain: {}\n")
+write("w/workspace/files/brief.md", "бриф")
+write("w/workspace/.env", "K=v\n")
+for f, text in {"purchases/x.md": "покупка", "family/secret.md": "нельзя"}.items():
+    (box.NOTES / f).parent.mkdir(parents=True, exist_ok=True)
+    (box.NOTES / f).write_text(text)
+write("w/workspace/staff/states/a/lessons.md", "урок")
+(STATE / "out").symlink_to(box.NOTES / "family")
 
 
-def req(url, match={"agent": "a"}, **q):
-    from urllib.parse import urlencode
-    return make_mocked_request("GET", f"{url}?{urlencode(q)}", match_info=match)
+def user(content, **kw):
+    return {"type": "user", "message": {"content": content}, **kw}
 
 
-files = json.loads(asyncio.run(web.list_files(req("/api/files/a"))).text)
-assert [(f["path"], f.get("ro")) for f in files if "/.claude/" not in f["path"] + "/"] == [
-    ("/CLAUDE.md", False), ("/agent", False), ("/agent/PROMPT.md", None), ("/state", False),
-    ("/state/lessons.md", None), ("/workspace/files", False), ("/workspace/files/brief.md", None),
-    ("/personal/purchases", True), ("/personal/purchases/x.md", None)], files
-# Файлы воркспейса — глазами главного: workspace.yaml и весь /workspace, скрытые тоже; путь наружу — 404.
-w = {"ws": "w"}
-(agents.root("w") / ".env").write_text("K=v\n")
-paths = [f["path"] for f in json.loads(asyncio.run(web.list_files(req("/api/workspaces/w/files", w))).text)]
-assert paths[0] == "/workspace" and "workspace.yaml" not in paths, paths  # он — в карточке
-assert {"/workspace/.env", "/workspace/files"} <= set(paths) and "/workspace/files/brief.md" not in paths, paths
-# Внутрь — только раскрытые; исчезнувшая и чужая папка в open не мешают.
-r = make_mocked_request("GET", "/api/workspaces/w/files?open=/workspace/files&open=/workspace/gone&open=/workspace/../..", match_info=w)
-paths = [f["path"] for f in json.loads(asyncio.run(web.list_files(r)).text)]
-assert "/workspace/files/brief.md" in paths and "/workspace/staff/states" not in paths and not any(".." in p for p in paths), paths
-assert asyncio.run(web.read_file(req("/api/workspaces/w/file", w, path="/workspace/files/brief.md"))).text == "бриф"
-assert asyncio.run(web.read_file(req("/api/workspaces/w/file", w, path="/workspace/.env"))).text == "K=v\n"
-assert asyncio.run(web.read_file(req("/api/workspaces/w/file", w, path="workspace.yaml"))).text == "title: W\n"
-# У главного, даже admin, шторка агента та же, что у воркспейса: только /workspace.
-(agents.WS / "w" / "workspace.yaml").write_text("title: W\nadmin: true\nmain: {}\n")
-plain = agents.load
-agents.load = lambda n: {**plain(n), "main": True}
-roots = lambda m: list(web.roots(req("/x", m)))
-assert roots(w) == roots({"agent": "a"}) == ["workspace.yaml", "/workspace"], roots(w)
-agents.load = plain
-(agents.WS / "w" / "workspace.yaml").write_text("title: W\n")
-# Лента: ответ агента — текст над JSON-итогом, даже при пустом message; один итог — его message.
-said = lambda text: web.items({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})[0]["text"]
-assert said('Ответ.\n\n{"status": "ok", "message": "", "summary": "s"}') == "Ответ."
-assert said('{"status": "ok", "message": "м", "summary": "s"}') == "м" and said("просто текст") == "просто текст"
-# Служебные записи claude: волна (line), «↳» (note) или команда человека; пометка и эхо /model — мимо.
-user = lambda text, **k: [(x["role"], x["text"]) for x in web.items({"type": "user", "message": {"content": text}, **k})]
-assert user("<local-command-stdout>Set model to `claude-opus-5-6`</local-command-stdout>") == [("line", "модель: claude-opus-5-6")]
-assert user("<local-command-caveat>…", isMeta=True) == user("<command-name>/model</command-name>") == []
-assert user("привет") == [("user", "привет")] and user("<b>привет</b>") == [("user", "<b>привет</b>")]
-assert user("Кратко: было…", isCompactSummary=True) == [("line", "разговор сжат")]
-assert user([{"type": "text", "text": "[Request interrupted by user for tool use]"}]) == [("line", "остановлено")]
-assert user([{"type": "text", "text": "Base directory for this skill: /opt/box/x/box-dev\n\n# Т"}], isMeta=True) == [("note", "скилл box-dev")]
-assert user("[Image: original 1320x2682, displayed at 984x2000.]", isMeta=True) == [("note", "картинка 1320×2682")]
-assert user("новая запись", isMeta=True) == [("note", "новая запись")]
-assert user("<command-name>/compact</command-name>\n<command-args></command-args>") == [("user", "/compact")]
-task = "<task-notification>\n<status>%s</status>\n<summary>сборка</summary>\n</task-notification>"
-assert [user(task % s)[0] for s in ("completed", "stopped", "failed")] == [
-    ("note", f"фоновая задача {w}: сборка") for w in ("завершилась", "остановлена", "упала")]
-assert web.items({"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}}) == []
-# Шаг: имя без mcp-префикса, у Bash описание; результат — по id вызова, ошибка помечена.
-step = web.items({"type": "assistant", "message": {"content": [
-    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls", "description": "Список"}},
-    {"type": "tool_use", "id": "t2", "name": "mcp__box__ws_write", "input": {"path": "agents/x/PROMPT.md"}}]}})
-assert [(x["name"], x["icon"], x["desc"], x["text"]) for x in step] == [
-    ("Bash", "🖥", "Список", "ls"), ("ws_write", "🔧", None, "agents/x/PROMPT.md")], step
-res = web.items({"type": "user", "message": {"content": [
-    {"type": "tool_result", "tool_use_id": "t1", "content": "a\nb"},
-    {"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": "нет"}], "is_error": True}]}})
-assert [(x["role"], x["id"], x["text"], x["err"]) for x in res] == [("result", "t1", "a\nb", False),
-                                                                    ("result", "t2", "нет", True)], res
-# Дифф правки — у результата Edit из toolUseResult; у ошибки — нет.
-edit = lambda err: web.items({"type": "user", "toolUseResult": {"structuredPatch": [
-    {"oldStart": 3, "newStart": 3, "lines": ["-a", "+b"]}]}, "message": {"content": [
-    {"type": "tool_result", "tool_use_id": "t3", "content": "ok", "is_error": err}]}})[0]["diff"]
-assert edit(False)["hunks"] == [{"o": 3, "n": 3, "lines": ["-a", "+b"]}] and edit(True) is None, edit(False)
+def answer(text="", **result):
+    """Ответ агента: текст, под ним JSON-итог, если он есть."""
+    text += "\n\n" * bool(text and result) + (json.dumps({"status": "ok", "message": "", "summary": "", **result}, ensure_ascii=False) if result else "")
+    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
 
 
-# Вложение — в files/uploads/ воркспейса, имя без пути; без своего заголовка — 403.
-async def up():
-    import aiohttp
-    from aiohttp.test_utils import TestClient, TestServer
-    app = aw.Application()
-    app.router.add_post("/u", web.upload)
-
-    def _form():
-        f = aiohttp.FormData()
-        f.add_field("file", b"png", filename="../a.png")
-        return f
-    async with TestClient(TestServer(app)) as c:
-        ok = await (await c.post("/u?agent=a", data=_form(), headers={"X-Upload": "1"})).json()
-        return ok["path"], (await c.post("/u?agent=a", data=_form())).status
-
-path, denied = asyncio.run(up())
-saved = agents.root("w") / "files" / "uploads" / path.rpartition("/")[2]
-assert path.startswith("/workspace/files/uploads/") and path.endswith("-a.png") and saved.read_bytes() == b"png", path
-assert denied == 403
+def journal(session, *lines, of="a"):
+    """Журнал, какой пишет claude."""
+    d = ROOT / ("staff/claude" if of == "w" else "staff/states/a/.claude") / "projects/-x"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{session}.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines))
+    return d / f"{session}.jsonl"
 
 
-# Правка из шторки: save с версией (чужая правка — 409), new, mkdir, rm; /state — 403; кривой agent.yaml — откат.
-async def edit_files():
-    import aiohttp
-    from aiohttp.test_utils import TestClient, TestServer
-    app = aw.Application()
-    app.router.add_get("/api/file/{agent}", web.read_file)
-    app.router.add_post("/api/file/{agent}", web.write_file)
-    async with TestClient(TestServer(app)) as c:
-        op = lambda **b: c.post("/api/file/a", json=b)
-        r = await c.get("/api/file/a", params={"path": "/workspace/files/brief.md"})
-        v = r.headers["X-Version"]
-        assert (await op(op="save", path="/workspace/files/brief.md", text="новый", version="0-0")).status == 409
-        r = await op(op="save", path="/workspace/files/brief.md", text="новый", version=v)
-        assert r.status == 200 and (agents.root("w") / "files" / "brief.md").read_text() == "новый"
-        assert (await op(op="save", path="/personal/purchases/x.md", text="x")).status == 403
-        assert (await op(op="new", path="/agent/.env")).status == 200 and (HOME / ".env").exists()
-        (HOME / ".env").unlink()
-        assert (await op(op="mkdir", path="/workspace/files/d")).status == 200
-        assert (await op(op="new", path="/workspace/files/d/n.md")).status == 200
-        assert (await op(op="new", path="/workspace/files/d/n.md")).status == 409
-        assert (await op(op="save", path="/CLAUDE.md", text="всем")).status == 200
-        assert (agents.root("w") / "CLAUDE.md").read_text() == "всем"
-        assert (await op(op="rm", path="/workspace/files")).status == 400  # корень не удалить
-        assert (await op(op="rm", path="/workspace/files/d")).status == 200 and not (agents.root("w") / "files" / "d").exists()
-        assert (await op(op="new", path="/workspace/files/../x")).status == 404
-        (HOME / "agent.yaml").write_text("model: haiku\n")
-        v = (await c.get("/api/file/a", params={"path": "/agent/agent.yaml"})).headers["X-Version"]
-        bad = agents.load
-        calls = iter([bad("a")])  # первый load — корни шторки, второй — проверка agent.yaml
-        agents.load = lambda n: next(calls, None) or (_ for _ in ()).throw(ValueError("limits.x — целое"))
-        r = await op(op="save", path="/agent/agent.yaml", text="limits: {x: 0}\n", version=v)
-        agents.load = bad
-        assert r.status == 400 and (HOME / "agent.yaml").read_text() == "model: haiku\n", await r.text()
-        (HOME / "agent.yaml").unlink()
-        (agents.root("w") / "files" / "p.html").write_text("<script>")
-        r = await c.get("/api/file/a", params={"path": "/workspace/files/p.html", "raw": "1"})
-        assert r.headers["Content-Security-Policy"] == "sandbox", r.headers
-
-web.os.chown = lambda *a: None  # тест не root
-asyncio.run(edit_files())
+def records():
+    """Запись журнала → строки ленты."""
+    said = lambda text: web.items(answer(text))[0]["text"]
+    assert said('Ответ.\n\n{"status": "ok", "message": "", "summary": "s"}') == "Ответ."
+    assert said('{"status": "ok", "message": "м", "summary": "s"}') == "м" and said("просто текст") == "просто текст"
+    # Служебные записи claude: волна (line), «↳» (note) или команда человека; пометка и эхо /model — мимо.
+    line = lambda text, **k: [(x["role"], x["text"]) for x in web.items(user(text, **k))]
+    assert line("<local-command-stdout>Set model to `claude-opus-5-6`</local-command-stdout>") == [("line", "модель: claude-opus-5-6")]
+    assert line("<local-command-caveat>…", isMeta=True) == line("<command-name>/model</command-name>") == []
+    assert line("привет") == [("user", "привет")] and line("<b>привет</b>") == [("user", "<b>привет</b>")]
+    assert line("Кратко: было…", isCompactSummary=True) == [("line", "разговор сжат")]
+    assert line([{"type": "text", "text": "[Request interrupted by user for tool use]"}]) == [("line", "остановлено")]
+    assert line([{"type": "text", "text": "Base directory for this skill: /opt/box/x/box-dev\n\n# Т"}], isMeta=True) == [("note", "скилл box-dev")]
+    assert line("[Image: original 1320x2682, displayed at 984x2000.]", isMeta=True) == [("note", "картинка 1320×2682")]
+    assert line("новая запись", isMeta=True) == [("note", "новая запись")]
+    assert line("<command-name>/compact</command-name>\n<command-args></command-args>") == [("user", "/compact")]
+    task = "<task-notification>\n<status>%s</status>\n<summary>сборка</summary>\n</task-notification>"
+    assert [line(task % s)[0] for s in ("completed", "stopped", "failed")] == [
+        ("note", f"фоновая задача {w}: сборка") for w in ("завершилась", "остановлена", "упала")]
+    assert web.items({"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}}) == []
+    # Шаг: имя без mcp-префикса, у Bash описание; результат — по id вызова, ошибка помечена.
+    step = web.items({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls", "description": "Список"}},
+        {"type": "tool_use", "id": "t2", "name": "mcp__box__ws_write", "input": {"path": "agents/x/PROMPT.md"}}]}})
+    assert [(x["name"], x["icon"], x["desc"], x["text"]) for x in step] == [
+        ("Bash", "🖥", "Список", "ls"), ("ws_write", "🔧", None, "agents/x/PROMPT.md")], step
+    res = web.items({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "a\nb"},
+        {"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": "нет"}], "is_error": True}]}})
+    assert [(x["role"], x["id"], x["text"], x["err"]) for x in res] == [("result", "t1", "a\nb", False),
+                                                                        ("result", "t2", "нет", True)], res
+    # Дифф правки — у результата Edit из toolUseResult; у ошибки — нет.
+    edit = lambda err: web.items({"type": "user", "toolUseResult": {"structuredPatch": [
+        {"oldStart": 3, "newStart": 3, "lines": ["-a", "+b"]}]}, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t3", "content": "ok", "is_error": err}]}})[0]["diff"]
+    assert edit(False)["hunks"] == [{"o": 3, "n": 3, "lines": ["-a", "+b"]}] and edit(True) is None, edit(False)
 
 
-# workspace.yaml из шторки воркспейса: кривой — откат и 400.
-async def edit_ws():
-    from aiohttp.test_utils import TestClient, TestServer
-    app = aw.Application()
-    app.router.add_get("/api/workspaces/{ws}/file", web.read_file)
-    app.router.add_post("/api/workspaces/{ws}/file", web.write_file)
-    async with TestClient(TestServer(app)) as c:
-        v = (await c.get("/api/workspaces/w/file", params={"path": "workspace.yaml"})).headers["X-Version"]
-        r = await c.post("/api/workspaces/w/file", json={"op": "save", "path": "workspace.yaml", "text": "mail: x\n", "version": v})
-        assert r.status == 400 and (agents.WS / "w" / "workspace.yaml").read_text() == "title: W\n", await r.text()
-        # блок main — поля agent.yaml главного: проверяются его загрузкой, кривой — откат
-        mock = agents.load
-        agents.load = lambda n: (_ for _ in ()).throw(ValueError(f"{n}: limits"))
-        v = (await c.get("/api/workspaces/w/file", params={"path": "workspace.yaml"})).headers["X-Version"]
-        r = await c.post("/api/workspaces/w/file", json={"op": "save", "path": "workspace.yaml", "text": "main: {}\n", "version": v})
-        agents.load = mock
-        assert r.status == 400 and "w: limits" in await r.text() and (agents.WS / "w" / "workspace.yaml").read_text() == "title: W\n"
-        r = await c.post("/api/workspaces/w/file", json={"op": "save", "path": "/workspace/.env", "text": "K=2\n",
-                                                         "version": web.version(agents.root("w") / ".env")})
-        assert r.status == 200 and (agents.root("w") / ".env").read_text() == "K=2\n"
+async def feed():
+    f = journal("s1", user("привет" + actions.TOLD + "#1 — отклонено" + agents.RESULT),
+                {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "хм"},
+                                                              {"type": "tool_use", "name": "read_message", "input": {"uid": 1}}]}},
+                user([{"type": "tool_result", "content": "письмо"}]),
+                answer(message="📦 DPD — посылка", summary="1 письмо"))
+    tab = Tab(await threads.save(None, "a", 0, "s1", "ok"))
+    lines = lambda: [(x["role"], x["text"]) for x in tab.feed]
+    want = [("prompt", "привет"), ("tool", '{"uid": 1}'), ("result", "письмо"), ("agent", "📦 DPD — посылка")]
+    await until(lambda: lines() == want)
+    # Открытому разговору приходит только новое; недописанная строка ждёт конца.
+    with f.open("a") as h:
+        h.write(json.dumps(user("ещё"), ensure_ascii=False) + '\n{"type": "assi')
+    await until(lambda: lines() == want + [("user", "ещё")])
+    with f.open("a") as h:
+        h.write('stant", "message": {"content": [{"type": "text", "text": "ок"}]}}\n')
+    await until(lambda: lines() == want + [("user", "ещё"), ("agent", "ок")])
+    # Первое сообщение с текстом человека: промпт отдельно, текст — его репликой.
+    journal("s2", user("ПРОМПТ\n\nСообщение человека:\nкупи"))
+    tab = Tab(await threads.save(None, "a", 0, "s2", "ok"))
+    await until(lambda: lines() == [("prompt", "ПРОМПТ"), ("user", "купи")])
 
 
-asyncio.run(edit_ws())
+async def titles():
+    # Имя в списке: title итога, просьба человека, первая строка итога; прогон идёт — просьба.
+    asked, plan = user("П\n\nСообщение человека:\nвозьми тикет\nсрочно" + agents.RESULT), user("П\n\nНовое по проверке preflight:\n{}")
+    done = answer("Взял", title="ABC-7: MR открыт", message="Взял", summary="с")
+    cases = [([asked], "ok", "возьми тикет"), ([asked, done], "running", "возьми тикет"), ([asked, done], "ok", "ABC-7: MR открыт"),
+             ([plan], "running", "прогон идёт"), ([plan], "ok", "по расписанию"),
+             ([plan, answer("думаю", summary="письмо исходящее\nвторая")], "ok", "письмо исходящее"),
+             ([plan, answer(message="📦 DPD — посылка", summary="1")], "ok", "📦 DPD — посылка")]
+    want = {}
+    for i, (lines, status, title) in enumerate(cases):
+        journal(f"t{i}", *lines)
+        want[await threads.save(None, "a", 0, f"t{i}", status)] = title
+    want[await threads.save(None, "a", 0, None, "error", "Контейнер не поднялся\nподробности")] = "Контейнер не поднялся"
+    tab = Tab()
+    names = lambda: {t["id"]: t["title"] for t in tab.list["threads"]}
+    await until(lambda: tab.list and want.items() <= names().items())
+
+    # Разговор с главным: сначала первая строка, потом имя от Haiku — только в пустое; сбой модели — в другой раз.
+    journal("m", user("как дела\nвторая"), answer("хорошо"), of="w")
+    tid = await threads.save(None, "w", 0, "m", "ok")
+    await until(lambda: names().get(tid) == "как дела")
+    NAMING["name"] = ""
+    await web.name_chats()
+    NAMING["name"] = "«Как дела».\n"
+    await web.name_chats()
+    await web.name_chats()
+    await until(lambda: names()[tid] == "Как дела")
+    assert len(NAMING["asked"]) == 2 and "Человек: как дела\nвторая" in NAMING["asked"][0] and "Агент: хорошо" in NAMING["asked"][0], NAMING
+    # Имя от человека; пустое — снова придумает Haiku.
+    await api("POST", f"/api/threads/{tid}/title", json={"title": "  Моё "})
+    await web.name_chats()
+    await until(lambda: names()[tid] == "Моё")
+    await api("POST", f"/api/threads/{tid}/title", json={"title": " "})
+    await until(lambda: names()[tid] == "как дела")
+    await api("POST", "/api/threads/999/title", 404, json={"title": "x"})
+
+    # «Ответ не нужен» убирает из ждущих; удаление — вместе с журналом, но не с нерешённой карточкой.
+    await threads.save(tid, "w", 0, None, "need_human")
+    await api("POST", f"/api/threads/{tid}/done", json={})
+    assert (await threads.get(tid))["status"] == "ok"
+    f = ROOT / "staff/claude/projects/-x/m.jsonl"
+    card = (await actions.q("INSERT INTO pending_actions (agent, session, tool, summary, payload, status) "
+                            "VALUES ('w', 'm', 'send_mail', 's', '{}', 'pending') RETURNING id"))[0]["id"]
+    await api("DELETE", f"/api/threads/{tid}", 409)
+    assert f.exists()
+    await actions.q("UPDATE pending_actions SET status = 'rejected' WHERE id = %s", card)
+    await api("DELETE", f"/api/threads/{tid}")
+    assert not f.exists() and not await threads.get(tid)
+    await until(lambda: tid not in names())
 
 
-async def new_ws():  # «+» в панели: имя папки из названия, занятое — с номером
-    from aiohttp.test_utils import TestClient, TestServer
-    app = aw.Application()
-    app.router.add_post("/api/workspaces", web.ws_new)
-    async with TestClient(TestServer(app)) as c:
-        async def add(title): return (await (await c.post("/api/workspaces", json={"title": title, "icon": ""})).json())["ws"]
-        made = [await add(t) for t in ("Поездки: лето", "Поездки: лето", "../x", "🏝", "Объезд " * 9)]
+async def files():
+    listing = lambda who, q="": api("GET", f"/api/files/{who}{q}")
+    read = lambda path, status=200, who="file/a": api("GET", f"/api/{who}", status, params={"path": path})
+    # Агент: свои папки, files/ воркспейса и разрешённые заметки; скрытое чужое, выход из корня и симлинк наружу — нет.
+    got = [(f["path"], f.get("ro")) for f in await listing("a") if "/.claude" not in f["path"]]
+    assert got == [("/CLAUDE.md", False), ("/agent", False), ("/agent/PROMPT.md", None), ("/agent/agent.yaml", None),
+                   ("/agent/preflight.py", None), ("/state", False), ("/state/lessons.md", None), ("/workspace/files", False),
+                   ("/workspace/files/brief.md", None), ("/personal/purchases", True), ("/personal/purchases/x.md", None)], got
+    assert await read("/state/lessons.md") == "урок"
+    for path in ("/state/../../etc/passwd", "/personal/purchases/../family/secret.md", "/state/out/secret.md",
+                 "/personal/family/secret.md", "/etc/passwd"):
+        await read(path, 404)
+    # Главный: весь /workspace, вглубь — только раскрытые папки.
+    paths = [f["path"] for f in await listing("w")]
+    assert {"/workspace/.env", "/workspace/files"} <= set(paths), paths
+    assert "workspace.yaml" not in paths and "/workspace/files/brief.md" not in paths, paths
+    paths = [f["path"] for f in await listing("w", "?open=/workspace/files&open=/workspace/gone&open=/workspace/../..")]
+    assert "/workspace/files/brief.md" in paths and not any(".." in p for p in paths), paths
+    ws = "workspaces/w/file"
+    assert [await read(p, who=ws) for p in ("/workspace/.env", "workspace.yaml")] == ["K=v\n", "title: W\nnotes: {read: [purchases]}\nmain: {}\n"]
+    await read("/workspace/../workspace.yaml", 404, ws)
+    await read("/workspace/w/workspace.yaml", 404, "workspaces/%2E%2E/file")
+
+
+async def head(path, who="file/a", **q):
+    async with aiohttp.ClientSession() as s, s.get(f"{box.PANEL}/api/{who}", params={"path": path, **q}) as r:
+        return r.headers
+
+
+async def editing():
+    op = lambda status=200, who="file/a", **b: api("POST", f"/api/{who}", status, json=b)
+    brief = "/workspace/files/brief.md"
+    await op(409, op="save", path=brief, text="новый", version="0-0")
+    assert (ROOT / "files/brief.md").read_text() == "бриф"
+    await op(op="save", path=brief, text="новый", version=(await head(brief))["X-Version"])
+    assert (ROOT / "files/brief.md").read_text() == "новый"
+    await op(403, op="save", path="/personal/purchases/x.md", text="x")
+    await op(op="new", path="/agent/.env")
+    await op(op="mkdir", path="/workspace/files/d")
+    await op(op="new", path="/workspace/files/d/n.md")
+    await op(409, op="new", path="/workspace/files/d/n.md")
+    await op(op="save", path="/CLAUDE.md", text="всем")
+    assert (AGENT / ".env").exists() and (ROOT / "CLAUDE.md").read_text() == "всем"
+    await op(400, op="rm", path="/workspace/files")  # корень не удалить
+    await op(op="rm", path="/workspace/files/d")
+    await op(404, op="new", path="/workspace/files/../x")
+    assert not (ROOT / "files/d").exists() and (ROOT / "files").exists()
+    # Кривые настройки не принимаются: файл прежний, причина — человеку.
+    f = AGENT / "agent.yaml"
+    was, v = f.read_text(), (await head("/agent/agent.yaml"))["X-Version"]
+    assert "limits" in (await op(400, op="save", path="/agent/agent.yaml", text="limits: {x: 0}\n", version=v))["note"]
+    assert f.read_text() == was
+    f, ws = WS / "w/workspace.yaml", "workspaces/w/file"
+    was = f.read_text()
+    for text, why in (("mail: x\n", "mail"), ("main: {limits: {x: 0}}\n", "limits")):
+        v = (await head("workspace.yaml", ws))["X-Version"]
+        assert why in (await op(400, ws, op="save", path="workspace.yaml", text=text, version=v))["note"]
+        assert f.read_text() == was
+    # html из файлов агента не исполнит скрипт на странице панели.
+    (ROOT / "files/p.html").write_text("<script>")
+    assert (await head("/workspace/files/p.html", raw="1"))["Content-Security-Policy"] == "sandbox"
+
+    # Вложение — в files/uploads/, имя без пути; без своего заголовка — отказ.
+    def form():
+        d = aiohttp.FormData()
+        d.add_field("file", b"png", filename="../a.png")
+        return d
+    path = (await api("POST", "/api/upload?agent=a", data=form(), headers={"X-Upload": "1"}))["path"]
+    assert path.startswith("/workspace/files/uploads/") and path.endswith("-a.png"), path
+    assert (ROOT / path.removeprefix("/workspace/")).read_bytes() == b"png"
+    await api("POST", "/api/upload?agent=a", 403, data=form())
+
+
+async def workspaces():
+    # «+»: имя папки — из названия, занятое — с номером; новый воркспейс сразу в списке, его главный отвечает.
+    made = [(await api("POST", "/api/workspaces", json={"title": t, "icon": ""}))["ws"]
+            for t in ("Поездки: лето", "Поездки: лето", "../x", "🏝", "Объезд " * 9)]
     assert made == ["poezdki-leto", "poezdki-leto-2", "x", "ws", "obezd-obezd-obezd-obezd-obez"], made
-    assert all(agents.NAME.fullmatch(m) for m in made)
-    w = agents.workspace("poezdki-leto")
-    assert w["main"] and w["title"] == "Поездки: лето"
-    d = agents.root("poezdki-leto")
+    d = agents.root(made[0])
     (d / "x").mkdir()
-    assert (d / "x").stat().st_mode & 0o070 == 0o070  # права наследуются
+    assert (d / "x").stat().st_mode & 0o070 == 0o070 and d.stat().st_uid == 1000  # пишут и человек, и агент
+    tab = Tab()
+    await until(lambda: tab.list and tab.list["workspaces"][made[0]]["title"] == "Поездки: лето")
+    tid = (await api("POST", "/api/send", json={"agent": made[0], "text": "привет"}))["thread"]
+    tab = Tab(tid)
+    await until(lambda: [x["text"] for x in tab.feed] == ["привет", "ответ"])
     for m in made:
-        web.shutil.rmtree(agents.WS / m)
+        shutil.rmtree(WS / m)
+    # Карточка: кривой файл — ошибка в ней же, а не отказ; панель и список при этом живы.
+    f = WS / "w/workspace.yaml"
+    was = f.read_text()
+    assert await api("GET", "/api/workspaces/w") == {"title": "W", "icon": "W", "mail": [], "chat": box.GROUP, "browser": False}
+    f.write_text("mail: x\n")
+    assert "mail" in (await api("GET", "/api/workspaces/w"))["error"]
+    tab = Tab()
+    await until(lambda: tab.list and "mail" in tab.list["workspaces"]["w"]["error"])
+    f.write_text(was)
 
 
-asyncio.run(new_ws())
-# Карточка воркспейса: своей группы нет — общая; кривой файл — ошибка в карточке, а не 500.
-info = lambda: json.loads(asyncio.run(web.ws_info(req("/api/workspaces/w", w))).text)
-assert info() == {"title": "W", "icon": "W", "mail": [], "chat": web.tg.CHAT, "browser": False}
-(agents.WS / "w" / "workspace.yaml").write_text("mail: x\n")
-assert "mail" in info()["error"]
-(agents.WS / "w" / "workspace.yaml").write_text("title: W\n")
-for match, path in (({"ws": ".."}, "/workspace/w/workspace.yaml"), (w, "/workspace/../workspace.yaml")):
-    try:
-        asyncio.run(web.read_file(req("/x", match, path=path)))
-        raise AssertionError(match)
-    except aw.HTTPNotFound:
-        pass
-assert asyncio.run(web.read_file(req("/api/file/a", path="/state/lessons.md"))).text == "урок"
-for bad in ("/state/../../etc/passwd", "/personal/purchases/../family/secret.md",
-            "/state/out/secret.md", "/personal/family/secret.md", "/etc/passwd"):
-    try:
-        asyncio.run(web.read_file(req("/api/file/a", path=bad)))
-        raise AssertionError(bad)
-    except aw.HTTPNotFound:
-        pass
-# Удаление: строка ушла — файлы сессии удалены (подробно — agents.forget в test_agents); БД отказала — 409, файлы на месте.
-import threads  # noqa: E402
+async def passport():
+    # Карточка агента: последний запуск — любой, последний с работой — отдельно.
+    for n, new in enumerate(("письмо", "")):
+        (STATE / "new").write_text(new)
+        await api("POST", "/api/schedules/agent-a", json={"action": "run"})
 
-(f.parent / "s2").mkdir()
-rows = [[{"agent": "a", "session": "s2"}], []]
+        async def ran():
+            return len(await actions.q("SELECT id FROM runs WHERE name = 'agent-a'")) == n + 1
+        await until(ran)
+        await idle()
+    d = await api("GET", "/api/agents/a")
+    assert (d["last"]["status"], d["work"]["status"]) == ("skipped", "ok") and d["schedule"]["status"] and d["cron"], d
+    await api("GET", "/api/agents/nobody", 404)
 
 
-async def fake_q(sql, *args):
-    assert "DELETE FROM threads" in sql and "pending_actions" in sql and args == (7,), (sql, args)
-    return rows.pop(0)
-
-threads.q = fake_q
-rm = lambda: asyncio.run(web.remove(make_mocked_request("DELETE", "/api/threads/7", match_info={"id": "7"})))
-assert rm().status == 200 and not g.exists() and not (f.parent / "s2").exists()
-assert rm().status == 409 and f.exists()
-
-# Карточка агента: последний запуск — любой, work — последний непустой.
-import actions  # noqa: E402
-import schedules  # noqa: E402
-
-agents.load = lambda n: {"model": "sonnet", "effort": None, "retention_days": 14, "cron": None, "mail": [], "resident": False, "workspace": "w", "permissions": {}}
-schedules.listing = lambda: asyncio.sleep(0, [])
-schedules.stats = lambda name: asyncio.sleep(0, [])
-actions.q = lambda sql, *a: asyncio.sleep(0, [{"status": "ok"}] if "<> 'skipped'" in sql else [{"status": "skipped"}])
-d = json.loads(asyncio.run(web.agent_info(make_mocked_request("GET", "/api/agents/a", match_info={"name": "a"}))).body)
-assert d["last"] == {"status": "skipped"} and d["work"] == {"status": "ok"} and d["schedule"] is None, d
-
-# «Остановить»: у фонового агента — его прогон, у чат-агента прогона нет — ход живого процесса.
-import flows  # noqa: E402
-
-threads.get = lambda i: asyncio.sleep(0, {"id": i, "agent": "bg" if i == 1 else "main"})
-flows.stop, web.live.interrupt = lambda a: a == "bg", lambda i: asyncio.sleep(0, i == 2)
-for i, ok in (1, True), (2, True), (3, False):
-    r = asyncio.run(web.stop(make_mocked_request("POST", f"/api/threads/{i}/stop", match_info={"id": str(i)})))
-    assert json.loads(r.body) == {"ok": ok}, i
-
-# Имя разговора: вопрос и ответ уходят в Haiku, пишется только в пустое; сбой модели круг не роняет.
-from aiohttp.test_utils import TestServer  # noqa: E402
-
-SQL, ASKED, CODE = [], [], [200]
+async def strangers():
+    # Панель без своего логина: соседний контейнер по сети — отказ; чужой сайт не отправит форму.
+    ip = socket.gethostbyname(socket.gethostname())
+    async with aiohttp.ClientSession() as s, s.get(box.PANEL.replace("127.0.0.1", ip) + "/api/schedules") as r:
+        assert r.status == 403
+    await api("POST", "/api/send", 415, data="agent=w&text=x", headers={"Content-Type": "application/x-www-form-urlencoded"})
+    assert "<html" in await api("GET", "/")
 
 
-async def name_q(sql, *a):
-    SQL.append((sql, a))
-    return [{"id": 7, "agent": "a", "session": "s7"}] if sql.startswith("SELECT") else [{"id": 7}] if a[-1] == 7 else []
+async def test():
+    box.model = lambda req: "ответ"
+    records()
+    await box.start()
+    for part in (feed, titles, files, editing, workspaces, passport, strangers):
+        await part()
+        print(part.__name__, flush=True)
 
-
-async def haiku(req):
-    ASKED.append((await req.json())["messages"][0]["content"])
-    return aw.json_response({"content": [{"type": "text", "text": "«Как дела».\n"}]}, status=CODE[0])
-
-
-async def names():
-    app = aw.Application()
-    app.router.add_post("/v1/messages", haiku)
-    async with TestServer(app) as srv:
-        agents.access = lambda n: {"kind": "key", "key": "k", "url": str(srv.make_url("")).rstrip("/"), "host": None}
-        await web.name_chats()
-        CODE[0] = 500
-        await web.name_chats()
-
-actions.q = name_q
-agents.configs = lambda: {"a": {"main": True, "resident": False, "access": None}, "b": {"main": False, "resident": False}}
-asyncio.run(names())
-assert "Человек: как дела\nвторая" in ASKED[0] and "Агент: хорошо" in ASKED[0] and SQL[0][1] == (["a"],), (ASKED, SQL)
-ups = [x for x in SQL if x[0].startswith("UPDATE")]
-assert len(ASKED) == 2 and len(ups) == 1 and ups[0][1] == ("Как дела", 7) and "title IS NULL" in ups[0][0], ups
-
-
-def ren(tid, title):
-    web.body = lambda req: asyncio.sleep(0, {"title": title})
-    return asyncio.run(web.rename(make_mocked_request("POST", "/", match_info={"id": tid})))
-
-
-assert ren("7", "  Моё ").status == 200 and SQL[-1][1] == ("Моё", 7)
-assert ren("7", " ").status == 200 and SQL[-1][1] == (None, 7)
-try:
-    ren("8", "x")
-    raise AssertionError("чужой id")
-except aw.HTTPNotFound:
-    pass
-
-# Вкладку закрыли: поток тихо кончается, ошибки в логе сервера нет.
-LOGS, N = [], []
-logging.getLogger("aiohttp.server").addHandler(types.SimpleNamespace(level=0, handle=LOGS.append))
-schedules.failing = schedules.today = flows.waiting = lambda: asyncio.sleep(0, {})
-agents.index, agents.workspaces, web.thread_rows = dict, list, lambda *a: asyncio.sleep(0, [])
-agents.models = lambda: asyncio.sleep(0, N.append(1) or len(N))  # меняется каждый круг — есть что писать
-
-
-async def closed_tab():
-    app = aw.Application()
-    app.router.add_get("/", web.stream)
-    runner = aw.AppRunner(app)  # как в web.start: TestServer сам отменяет обработчик при обрыве
-    await runner.setup()
-    await aw.TCPSite(runner, "127.0.0.1", 0).start()
-    async with web.aiohttp.ClientSession() as s, s.get("http://127.0.0.1:%s/" % runner.addresses[0][1]) as r:
-        assert (await r.content.readline()) == b"event: list\n"
-    await asyncio.sleep(2.5)
-    n = len(N)
-    await asyncio.sleep(1.2)
-    await runner.cleanup()
-    assert len(N) == n and not LOGS, (n, N, LOGS)
-
-asyncio.run(closed_tab())
-print("ok")
+box.run(test)

@@ -1,172 +1,152 @@
-"""pending_actions на настоящем Postgres: двойное «Одобрить», «Поправить», рестарт посреди исполнения.
-
-Запуск внутри коробки (нужен её Postgres), во временной базе actions_test:
-  docker cp src/actions.py belkaboxv2:/tmp/t/ && docker cp src/threads.py belkaboxv2:/tmp/t/ && docker cp tests/test_actions.py belkaboxv2:/tmp/t/
-  docker exec -w /tmp/t belkaboxv2 python3 test_actions.py
-"""
+"""Действия с одобрением: агент предлагает сообщение в чат, человек решает кнопкой или словами. Группы нет, всё в личке."""
 
 import asyncio
 import os
-import sys
-import types
 
-import psycopg
+import box
+from aiohttp import web
+from box import CALLS, OWNER, press, said, tell, until
 
-base = os.environ.get("DATABASE_URL")
-if not base:  # снаружи коробки Postgres нет: пропуск, а не вечно красный тест
-    sys.exit(print("skip: нужен DATABASE_URL, запуск — в шапке файла"))
-with psycopg.connect(base, autocommit=True) as c:
-    c.execute("DROP DATABASE IF EXISTS actions_test")
-    c.execute("CREATE DATABASE actions_test")
-os.environ["DATABASE_URL"] = base.rsplit("/", 1)[0] + "/actions_test"
-sys.modules["gateway"] = types.SimpleNamespace(tool=lambda *a, **k: (lambda f: f))
+os.environ |= {"TG_CHAT_ID": "0", "TELEGRAM_DAY_KEY": "tk", "TELEGRAM_HOME_KEY": "tk"}
 import actions  # noqa: E402
+import gateway  # noqa: E402
 
-done = []
+ASKED, SENT, CHAT, PROPOSE = [], [], [{"id": 1, "chat": "Иван", "out": False}], []
+box.write("home/workspace.yaml", "admin: true\nmain: {permissions: {telegram: {}}}\n")
+box.agent("home", "day", "permissions: {telegram: {}}")
 
 
-async def slow(row):
+async def model(r):
+    ASKED.append(r["text"])
+    while PROPOSE:
+        err, text = await box.tool(r["env"]["MCP_TOKEN"], "propose_telegram", chat=5, reply_to=1, why="Иван спросил", text=PROPOSE.pop(0))
+        assert not err, text
+    return "готово"
+
+
+async def send(r):
     await asyncio.sleep(0.3)  # окно гонки: второй клик приходит, пока первый исполняется
-    done.append(row["id"])
-
-actions.EXECUTORS["t"] = slow
-
-
-async def click(aid, verdict):
-    row = await actions.decide(aid, verdict)
-    return await actions.execute(row) if row and verdict == "approve" else row
+    SENT.append((await r.json())["text"])
+    return web.json_response({})
 
 
-async def main():
-    import threads
+def edits(card):
+    return [c["text"].rpartition("— ")[2] for c in CALLS if c["method"] == "editMessageText" and c["id"] == card["id"]]
+
+
+async def status(card):
+    return (await actions.q("SELECT status FROM pending_actions WHERE message_id = %s", card["id"]))[0]["status"]
+
+
+async def cards(*texts, to=None):
+    """Агент предложил тексты — его карточки в личке. to — сообщение, на которое ответил человек, иначе новый разговор."""
+    PROPOSE[:], was = texts, len(said())
+    if to:
+        tell("ещё", reply=to["id"])
+    else:
+        await box.api("POST", "/api/send", json={"agent": "day", "text": "займись"})
+    new = lambda: [c for c in said()[was:] if "reply_markup" in c]
+    await until(lambda: len(new()) == len(texts))
+    await settled()
+    return new()
+
+
+async def settled():
+    await until(lambda: running(False))
+
+
+async def running(want):
+    return want == bool(await actions.q("SELECT 1 FROM threads WHERE status = 'running'"))
+
+
+async def test():
+    box.model = model
+    box.routes += [web.get("/telegram/messages/5", lambda r: box.reply([m for m in CHAT if m["id"] > int(r.query.get("min_id", 0))])),
+                   web.post("/telegram/send/5", send)]
+    # Рестарт посреди исполнения: повтора нет, человек узнаёт об этом.
     await actions.init()
-    await threads.init()
-    ctx = {"agent": "a"}
-    a1 = (await actions.propose(ctx, "t", {"x": 1}, "s"))["action_id"]
-    a2 = (await actions.propose(ctx, "t", {"x": 2}, "s"))["action_id"]
-    assert ctx["actions"] == [a1, a2]
-    await actions.attach(ctx["actions"], 7, "s1")
+    await actions.q("INSERT INTO pending_actions (agent, tool, payload, summary, status, thread_id, message_id) "
+                    "VALUES ('day', 'send_telegram', '{\"chat\": 5, \"text\": \"до рестарта\"}', 's', 'executing', %s, 1)", OWNER)
+    await box.start()
+    assert "Действие #1 прервано рестартом" in (await until(lambda: said()))[0]["text"]
+    assert await status({"id": 1}) == "failed_unknown" and not SENT
 
-    # Двойное «Одобрить»: исполнитель один раз, второй клик — None.
-    r = await asyncio.gather(click(a1, "approve"), click(a1, "approve"))
-    assert sorted(map(str, r)) == ["None", "выполнено"], r
-    assert done == [a1], done
-    assert await actions.decide(a1, "reject") is None  # решённое не переигрывается
+    # Двойное «Одобрить» — одна отправка; решённое не переигрывается, чужому кнопки не работают.
+    a, b = await cards("раз", "два")
+    assert a["text"].endswith("Иван спросил\n\nраз") and "в Telegram → Иван" in a["text"], a
+    press(b, "approve", uid=7)
+    press(a, "approve"), press(a, "approve")
+    await until(lambda: edits(a))
+    press(a, "reject")
+    await until(lambda: len([c for c in CALLS if c.get("text") == "Уже решено"]) == 2)
+    assert SENT == ["раз"] and edits(a) == ["выполнено"] and await status(a) == "executed" and await status(b) == "pending"
 
-    # «Поправить» → ответ в теме: старое superseded, правка в промпте, новое — новый id.
-    assert (await actions.decide(a2, "edit"))["status"] == "editing"
-    text = await actions.take_edits("s1", "сделай x=3")
-    assert f"#{a2}" in text and text.endswith("сделай x=3"), text
-    assert await actions.take_edits("s1", "ещё") == "ещё"  # правка забирается один раз
-    a3 = (await actions.propose({"agent": "a"}, "t", {"x": 3}, "s"))["action_id"]
-    assert a3 > a2
+    # «Поправить» → ответ на карточку: старое отменено, агент узнаёт о правке и о решениях, предлагает новое.
+    press(b, "edit")
+    await until(lambda: edits(b))
+    c, = await cards("два, короче", to=b)
+    ask = ASKED[-1]
+    assert "просит поправить действие #3" in ask and "ещё" in ask and "#2 — выполнено" in ask, ask
+    assert await status(b) == "superseded" and await status(c) == "pending" and SENT == ["раз"]
 
-    # Рестарт посреди исполнения: executing → failed_unknown, без повтора.
-    await actions.q("UPDATE pending_actions SET status = 'executing' WHERE id = %s", a3)
-    assert [r["id"] for r in await actions.init()] == [a3]
-    st = {r["id"]: r["status"] for r in await actions.q("SELECT id, status FROM pending_actions")}
-    assert st == {a1: "executed", a2: "superseded", a3: "failed_unknown"}, st
-    assert done == [a1]
-    await words()
-    await own()
-    print("ok")
+    # Словами: «да» реплаем — одобрение этой карточки, другой текст — правка.
+    tell("Да.", reply=c["id"])
+    await until(lambda: edits(c))
+    assert SENT.pop() == "два, короче" and edits(c) == ["выполнено"]
+    d, e = await cards("три", "четыре", to=c)
+    n = len(ASKED)
+    tell("да", reply=d["id"])
+    await until(lambda: edits(d))
+    assert SENT.pop() == "три" and await status(e) == "pending" and len(ASKED) == n
+    tell("мягче", reply=e["id"])
+    await until(lambda: len(ASKED) > n)
+    assert "мягче" in ASKED[-1] and await status(e) == "superseded" and not SENT[1:]
+    await settled()
 
+    # Без реплая — главному, о карточке последним сообщением: одна — одобрена, две — вопрос, которая; ниже ответ — «да» ему.
+    async def main_cards(*texts):
+        PROPOSE[:], was = texts, len(said())
+        tell("предложи")
+        await until(lambda: len([c for c in said()[was:] if "reply_markup" in c]) == len(texts))
+        await settled()
+        return said()[-len(texts):]
+    h, = await main_cards("семь")
+    tell("да")
+    await until(lambda: edits(h))
+    assert SENT.pop() == "семь" and edits(h) == ["выполнено"]
+    i, j = await main_cards("восемь", "девять")
+    tell("да")
+    await until(lambda: said()[-1]["text"].startswith("Ждут #"))
+    n = len(ASKED)
+    tell("погоди", reply=said()[-1]["id"])
+    await until(lambda: len(ASKED) > n)
+    await until(lambda: said()[-1]["text"] == "готово")
+    tell("да")
+    await until(lambda: len(ASKED) == n + 2)
+    assert ASKED[-1] == "да" and [await status(x) for x in (i, j)] == ["pending"] * 2 and not SENT[1:]
+    await settled()
 
-async def words():
-    """«Да» словами: карточка реплаем или последним сообщением; другой текст — правка."""
-    import threads
-    synced = []
-
-    async def sync_card(row, note):
-        synced.append((row["id"], note))
-    sys.modules["tg"] = types.SimpleNamespace(sync_card=sync_card)
-    status = lambda i: actions.q("SELECT status FROM pending_actions WHERE id = %s", i)
-
-    async def cards(*mids):
-        ids = [(await actions.propose({"agent": "a"}, "t", {"text": "привет", "why": "Иван спросил"}, "s"))["action_id"] for _ in mids]
-        await actions.attach(ids, 7, "s2")
-        for i, m in zip(ids, mids):
-            await actions.q("UPDATE pending_actions SET message_id = %s WHERE id = %s", m, i)
-        await threads.add_msgs(tid, list(mids))
-        return ids
-    tid = await threads.save(None, "a", 7, "s2", "ok")
-
-    async def say(text, msg=None):
-        return await actions.answer(await threads.get(tid), msg, text)
-
-    a, = await cards(101)
-    assert await say("Да.") == "выполнено" and (await status(a))[0]["status"] == "executed" and synced == [(a, "выполнено")]
-    assert await say("да") is None  # второй раз — обычное сообщение агенту
-    b, c = await cards(102, 103)
-    assert f"#{b}, #{c}" in await say("да") and (await status(b))[0]["status"] == "pending"
-    assert await say("короче") is None and (await status(b))[0]["status"] == "pending"  # непонятно к какой — агенту как есть
-    assert await say("да", 102) == "выполнено" and (await status(c))[0]["status"] == "pending"
-    assert await say("короче", 103) is None and (await status(c))[0]["status"] == "editing"
-    assert f"#{c}" in await actions.take_edits("s2", "короче")
-    d, = await cards(104)
-    await threads.add_msgs(tid, [105])  # после карточки агент спросил другое: «да» — ему
-    assert await say("да") is None and (await status(d))[0]["status"] == "pending"
-    assert await say("да", 105) is None and (await status(d))[0]["status"] == "pending"
-    # Без реплая в группе — разговор нижнего сообщения, а не свежий прогон без сообщений; в личке — свежий.
-    silent = await threads.save(None, "a", 7, "s3", "ok")
-    assert (await threads.find(7, None, ["a"]))["id"] == tid and (await threads.latest(7, None, "a"))["id"] == silent
-    # В личке пишут и фоновые агенты: им — только реплай, без него — ассистенту.
-    bg = await threads.save(None, "bg", 7, "s4", "ok")
-    await threads.add_msgs(bg, [106])
-    assert (await threads.latest(7, None, "a"))["id"] == silent and (await threads.latest(7, 106, "a"))["id"] == bg
-    row = {"id": 1, "agent": "a", "summary": "s", "payload": {"text": "привет", "why": "Иван спросил"}}
-    assert actions.card(row).endswith("Иван спросил\n\nпривет")
-    try:
-        await actions.propose({"agent": "a"}, "t", {"text": "x" * 2001}, "s")
-        raise AssertionError("длинный текст прошёл")
-    except ValueError:
-        pass
-
-
-async def own():
-    """Человек ответил в чате сам: карточки нет, ждущая закрыта, одобренная не ушла; решения видит агент."""
-    import threads
-    said, sent = [], []
-
-    async def send(row):
-        sent.append(row["id"])
-
-    async def sync_card(row, note):
-        sent.append(note)
-    actions.EXECUTORS["chat"], actions.REPLIES["chat"] = send, lambda agent, p: said[0]() if said and callable(said[0]) else said
-    sys.modules["tg"] = types.SimpleNamespace(sync_card=sync_card)
-    status = lambda: actions.q("SELECT id, status FROM pending_actions WHERE tool = 'chat' ORDER BY id")
-    new = lambda text: actions.propose({"agent": "a"}, "chat", {"text": text}, "s")
-    ids = [(await new(t))["action_id"] for t in ("раз", "два", "три")]
-    await threads.save(None, "a", 7, "s9", "ok")
-    await actions.attach(ids, 7, "s9")
+    # Человек ответил в чате сам: то, что отправила коробка, — не его ответ; ждущая карточка закрывается, одобренная не уходит.
+    f, g = await cards("пять", "шесть")
+    CHAT.append({"id": 2, "chat": "Иван", "out": True, "text": "раз"})
     await actions.sweep()
-    assert await click(ids[0], "approve") == "выполнено" and sent == [ids[0]]
-    said[:] = ["раз"]  # это отправила коробка: соседние карточки живы
+    assert await status(f) == "pending"
+    CHAT.append({"id": 3, "chat": "Иван", "out": True, "text": "я сам"})
+    press(f, "approve")
+    await until(lambda: edits(f))
+    assert edits(f) == ["не отправлено: уже ответил сам"] and "пять" not in SENT
     await actions.sweep()
-    assert [r["status"] for r in await status()] == ["executed", "pending", "pending"]
-    said[:] = ["раз", "я сам"]
-    assert (await click(ids[1], "approve")).startswith("не отправлено") and sent == [ids[0]]
-    assert (await new("четыре"))["status"] == "answered"
-    await actions.sweep()
-    assert [r["status"] for r in await status()] == ["executed", "answered", "answered"] and sent[-1] == "уже ответил сам"
-    said[:] = [lambda: 1 / 0]  # чат не прочитался — решает человек
-    assert (await new("пять"))["status"] == "pending"
-    text = await actions.take_edits("s9", "привет")
-    assert text == f"привет{actions.TOLD}#{ids[0]} — выполнено, #{ids[1]} — уже ответил сам, #{ids[2]} — уже ответил сам", text
-    tid = (await actions.q("SELECT id FROM threads WHERE session = 's9'"))[0]["id"]
-    await threads.save(tid, "a", 7, "s9", "ok")
-    assert await actions.take_edits("s9", "ещё") == "ещё"
+    assert edits(g) == ["уже ответил сам"] and await status(g) == "answered"
 
-    # соединение одно на всех, после обрыва (рестарт Postgres) — новое, запрос не теряется
-    pid = lambda: actions.q("SELECT pg_backend_pid() AS p")
-    pids = {r[0]["p"] for r in await asyncio.gather(*(pid() for _ in range(5)))}
-    assert len(pids) == 1, pids
-    with psycopg.connect(base, autocommit=True) as c:
-        c.execute("SELECT pg_terminate_backend(%s)", [*pids])
-    assert (await pid())[0]["p"] not in pids
+    # Слишком длинное для карточки агенту возвращается ошибкой: человек одобряет то, что видит.
+    token = gateway.issue("day", {"telegram": {}})
+    err, text = await box.tool(token, "propose_telegram", chat=5, text="x" * 2001)
+    assert err and "2000" in text
 
+    # Соединение с базой оборвалось (рестарт Postgres) — новое, запрос не теряется.
+    pid = (await actions.q("SELECT pg_backend_pid() AS p"))[0]["p"]
+    with box.psycopg.connect(box.PG, autocommit=True) as c:
+        c.execute("SELECT pg_terminate_backend(%s)", [pid])
+    assert (await actions.q("SELECT pg_backend_pid() AS p"))[0]["p"] != pid
 
-asyncio.run(main())
-with psycopg.connect(base, autocommit=True) as c:
-    c.execute("DROP DATABASE actions_test WITH (FORCE)")
+box.run(test)

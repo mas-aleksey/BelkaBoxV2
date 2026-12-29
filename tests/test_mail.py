@@ -1,197 +1,235 @@
-"""Почтовый адаптер без сети: python3 tests/test_mail.py.
-
-Фейковый IMAP отвечает как сервер; проверяются курсор UID/UIDVALIDITY, кодировки и права.
-"""
+"""Почта на всей коробке: письма с сервера IMAP, права, пробуждение агента, отправка по SMTP после «Одобрить»."""
 
 import asyncio
+import base64
+import json
 import os
-import sys
-import types
-from pathlib import Path
+import re
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-os.environ.update(MAIL_GMAIL_USER="me@gmail.com", MAIL_GMAIL_PASS="ab cd", MAIL_ACME_USER="me@acme.dev",
-                  MAIL_ACME_PASS="x", MAIL_ACME_IMAP="mail.acme.dev")
-proposed = []
+import box
+from box import CALLS, agent, api, idle, said, tool, until
 
-
-async def fake_propose(ctx, tool, payload, summary):
-    proposed.append((tool, payload))
-    return {"action_id": 1}
-
-sys.modules["actions"] = types.SimpleNamespace(EXECUTORS={}, propose=fake_propose)
-from adapters import mail  # noqa: E402
+os.environ |= {"MAIL_GMAIL_USER": "me@gmail.com", "MAIL_GMAIL_PASS": "ab cd", "MAIL_ACME_USER": "me@acme.dev",
+               "MAIL_ACME_PASS": "x", "MAIL_ACME_IMAP": "mail.acme.dev"}
+import actions  # noqa: E402
 import gateway  # noqa: E402
+from adapters import mail  # noqa: E402
 
-KOI = "=?koi8-r?B?" + __import__("base64").b64encode("Счёт за декабрь".encode("koi8-r")).decode() + "?="
+with open("/etc/hosts", "a") as f:
+    f.write("127.0.0.1 imap.gmail.com smtp.gmail.com mail.acme.dev smtp.acme.dev\n")
+mail.watch.__defaults__ = (0.2,)  # опрос ящика — чаще, чем раз в 30 с
+PERMS = {"mail": {"accounts": ["gmail", "acme"], "read_folders": ["INBOX", "Входящие/*"], "send_to": ["*@mycompany.com"]}}
+agent("w", "a", "trigger: {mail: [gmail]}\n")
+box.write("w/workspace.yaml", "mail: [gmail, acme]\n")
+
+KOI = "=?koi8-r?B?" + base64.b64encode("Счёт за декабрь".encode("koi8-r")).decode() + "?="
 MSG = (f"From: =?windows-1251?Q?=C8=E2=E0=ED?= <a@x.ru>\r\nSubject: {KOI}\r\n"
        "Content-Type: text/html; charset=utf-8\r\n\r\n<p>Привет&nbsp;<b>мир</b></p>").encode()
 
 
-GMAIL = [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasChildren \\Noselect) "/" "[Gmail]"',
-         b'(\\All \\HasNoChildren) "/" "[Gmail]/&BBIEQQRP- &BD8EPgRHBEIEMA-"',
-         b'(\\HasNoChildren \\Trash) "/" "[Gmail]/&BBoEPgRABDcEOAQ9BDA-"',
-         b'(\\HasNoChildren \\Junk) "/" "[Gmail]/&BCEEPwQwBDw-"', b'(\\HasNoChildren) "/" "paperless"']
-MAILRU = [b'(\\Inbox) "/" "INBOX"', b'() "/" "Paperless"', b'(\\Spam) "/" "&BCEEPwQwBDw-"',
-          b'(\\Sent) "/" "&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-"', b'(\\Drafts) "/" "&BCcENQRABD0EPgQyBDgEOgQ4-"',
-          b'(\\Trash) "/" "&BBoEPgRABDcEOAQ9BDA-"']
+def folder(flags="", *uids):
+    return {"flags": flags, "uidvalidity": 7, "mails": dict.fromkeys(uids, MSG)}
 
 
-class FakeImap:
-    uidvalidity, uids, selected = 7, [3, 5], None
-
-    def list(self):
-        return "OK", GMAIL
-
-    def select(self, name, readonly):
-        assert readonly
-        FakeImap.selected = name
-        self.untagged_responses = {"UIDVALIDITY": [str(self.uidvalidity).encode()]}
-        return "OK", [b""]
-
-    def uid(self, cmd, *a):
-        if cmd == "SEARCH":
-            if a[0] == "ALL":
-                return "OK", [" ".join(map(str, self.uids)).encode()]
-            lo = int(a[0].split()[1].split(":")[0])
-            # как сервер: «lo:*» при lo > max отдаёт последнее письмо
-            got = [u for u in self.uids if u >= lo] or self.uids[-1:]
-            return "OK", [" ".join(map(str, got)).encode()]
-        if a[1] == "(BODY.PEEK[])":
-            return "OK", [(b"1 (UID 5 BODY[] {1}", MSG), b")"]
-        assert "BODY.PEEK[HEADER.FIELDS" in a[1]
-        return "OK", [(f"1 (UID {u} BODY[HEADER] {{1}}".encode(), MSG.split(b"\r\n\r\n")[0]) for u in a[0].split(",")]
-
-    def logout(self):
-        pass
+# Имена папок — как их отдают серверы, в modified UTF-7.
+SERVER = {"me@gmail.com": ("abcd", {
+    "INBOX": folder("\\HasNoChildren", 3, 5), "[Gmail]": folder("\\HasChildren \\Noselect"),
+    "[Gmail]/&BBIEQQRP- &BD8EPgRHBEIEMA-": folder("\\All", 3, 5), "[Gmail]/&BBoEPgRABDcEOAQ9BDA-": folder("\\Trash", 1),
+    "[Gmail]/&BCEEPwQwBDw-": folder("\\Junk"), "&BBIERQQ+BDQETwRJBDgENQ-/&BCEERwQ1BEIEMA-": folder("", 2), "paperless": folder()}),
+    "me@acme.dev": ("x", {"INBOX": folder("\\Inbox"), "Paperless": folder(), "&BCEEPwQwBDw-": folder("\\Spam"),
+                          "&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-": folder("\\Sent"), "&BCcENQRABD0EPgQyBDgEOgQ4-": folder("\\Drafts"),
+                          "&BBoEPgRABDcEOAQ9BDA-": folder("\\Trash")})}
+LOGINS, OPEN, SMTP = [], [], []  # входы в ящики, открытые соединения IMAP, отправленное: (вход, кому, письмо)
 
 
-opened = []
-mail.connect = lambda account: opened.append(account) or FakeImap()
-ctx = {"agent": "a", "perms": {"mail": {"accounts": ["gmail"], "read_folders": ["INBOX", "Входящие/*"],
-                                        "send_to": ["*@mycompany.com"]}}}
+async def imap(r, w):
+    """Сервер IMAP: ровно команды, которыми пользуется почта."""
+    OPEN.append(w)
+    w.write(b"* OK IMAP4rev1\r\n")
+    boxes = opened = None
+    while line := (await r.readline()).decode().rstrip("\r\n"):
+        tag, cmd, *rest = line.split(" ", 2)
+        cmd, rest = cmd.upper(), rest[0] if rest else ""
+        say, end = lambda s: w.write(f"* {s}\r\n".encode()), "OK"
+        name = rest[1:].partition('"')[0] if rest.startswith('"') else rest.split(" ")[0]
+        if cmd == "CAPABILITY":
+            say("CAPABILITY IMAP4rev1")
+        elif cmd == "LOGIN":
+            user, password = (x.strip('"') for x in rest.split(" "))
+            assert password == SERVER[user][0], "неверный пароль"
+            LOGINS.append(user)
+            boxes = SERVER[user][1]
+        elif cmd == "LIST":
+            for n, f in boxes.items():
+                say(f'LIST ({f["flags"]}) "/" "{n}"')
+        elif cmd == "EXAMINE":  # только чтение: SELECT снял бы отметку «новое» у человека
+            opened = boxes[name]
+            say(f"{len(opened['mails'])} EXISTS")
+            say(f"OK [UIDVALIDITY {opened['uidvalidity']}]")
+        elif cmd == "CLOSE":
+            opened = None
+        elif cmd == "STATUS":
+            assert opened is None, "STATUS при открытой папке"
+            say(f'STATUS "{name}" (UIDNEXT {max(boxes[name]["mails"], default=0) + 1})')
+        elif cmd == "UID" and rest.startswith("SEARCH"):
+            uids = sorted(opened["mails"])
+            if m := re.search(r"UID (\d+):\*", rest):  # «lo:*» при lo больше последнего отдаёт последнее письмо
+                uids = [u for u in uids if u >= int(m[1])] or uids[-1:]
+            say("SEARCH " + " ".join(map(str, uids)))
+        elif cmd == "UID":
+            _, uids, what = rest.split(" ", 2)
+            assert "BODY.PEEK[" in what, "письмо стало бы прочитанным"
+            for u in map(int, uids.split(",")):
+                if data := opened["mails"].get(u):
+                    data = data.split(b"\r\n\r\n")[0] + b"\r\n\r\n" if "HEADER" in what else data
+                    w.write(f"* 1 FETCH (UID {u} BODY[] {{{len(data)}}}\r\n".encode() + data + b")\r\n")
+        elif cmd == "APPEND":
+            w.write(b"+ go\r\n")
+            boxes[name]["mails"][99] = await r.readexactly(int(re.search(r"\{(\d+)\}$", rest)[1]))
+            await r.readline()
+        else:
+            end = "BAD"
+        w.write(f"{tag} {end} done\r\n".encode())
+    w.close()
 
 
-def call(name, **args):
-    return asyncio.run(gateway.call(ctx, "tools/call", {"name": name, "arguments": args}))
+async def smtp(r, w):
+    w.write(b"220 smtp\r\n")
+    who, to, secure = None, [], False
+    while line := (await r.readline()).decode().rstrip("\r\n"):
+        match line.split(" ")[0].upper():
+            case "EHLO":
+                w.write(b"250-smtp\r\n250 AUTH PLAIN\r\n" if secure else b"250-smtp\r\n250 STARTTLS\r\n")
+            case "STARTTLS":
+                w.write(b"220 go\r\n")
+                await w.start_tls(box._tls())
+                secure = True
+            case "AUTH":
+                who = base64.b64decode(line.split(" ")[2]).decode().split("\0")[1:]
+                w.write(b"235 ok\r\n")
+            case "RCPT":
+                to.append(re.search("<(.+)>", line)[1])
+                w.write(b"250 ok\r\n")
+            case "DATA":
+                w.write(b"354 go\r\n")
+                SMTP.append((who, to, mail.message_from_bytes((await r.readuntil(b"\r\n.\r\n"))[:-5], policy=mail.policy.default)))
+                w.write(b"250 ok\r\n")
+            case "QUIT":
+                w.write(b"221 bye\r\n")
+                break
+            case _:
+                w.write(b"250 ok\r\n")
+    w.close()
 
 
-def out(r):
-    import json
-    assert not r.get("isError"), r
-    return json.loads(r["content"][0]["text"])
+async def call(token, name, **args):
+    err, text = await tool(token, name, **args)
+    assert not err, text
+    return json.loads(text)
 
 
-# Пароль Google с пробелами склеен, хосты из домена или из .env.
-assert mail.BOXES["gmail"] == {"user": "me@gmail.com", "pass": "abcd", "imap": "imap.gmail.com", "smtp": "smtp.gmail.com"}
-assert mail.BOXES["acme"]["imap"] == "mail.acme.dev"
-# Папки — modified UTF-7.
-assert mail.utf7("Отправленные") == "&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-"
-assert mail.utf7("A&B/Счета") == "A&-B/&BCEERwQ1BEIEMA-"
-
-# Папки: имена из UTF-7, у gmail — «Вся почта» и спам, у mail.ru — всё без корзины и черновиков.
-assert mail.unutf7(mail.utf7("A&B/Счета")) == "A&B/Счета"
+async def refused(token, name, why="PermissionDenied", **args):
+    err, text = await tool(token, name, **args)
+    assert err and why in text, text
 
 
-class L:
-    def __init__(self, rows):
-        self.rows = rows
-
-    def list(self):
-        return "OK", self.rows
-
-
-assert mail.watched(mail.folders(L(GMAIL))) == ["[Gmail]/Вся почта", "[Gmail]/Спам"]
-assert mail.watched(mail.folders(L(MAILRU))) == ["INBOX", "Paperless", "Спам", "Отправленные"]
-
-# Первый запуск — курсор в конец, писем нет.
-r = out(call("list_messages", account="gmail"))
-assert r == {"uidvalidity": 7, "next_uid": 5, "reset": True, "messages": []}, r
-# Новых нет: сервер отдал последнее письмо на «6:*», фильтр его отбросил.
-r = out(call("list_messages", account="gmail", uidvalidity=7, since_uid=5))
-assert r["messages"] == [] and r["next_uid"] == 5 and not r["reset"], r
-# Пришло письмо 9 — только оно, заголовки раскодированы (KOI8-R, windows-1251).
-FakeImap.uids = [3, 5, 9]
-r = out(call("list_messages", account="gmail", uidvalidity=7, since_uid=5))
-assert [m["uid"] for m in r["messages"]] == [9] and r["next_uid"] == 9, r
-assert r["messages"][0]["subject"] == "Счёт за декабрь" and r["messages"][0]["from"] == "Иван <a@x.ru>", r
-# Папку пересоздали — reset, старый курсор не применяется.
-FakeImap.uidvalidity = 8
-assert out(call("list_messages", account="gmail", uidvalidity=7, since_uid=5))["reset"]
-# Кириллическая папка по шаблону прав уходит на сервер в UTF-7.
-out(call("list_messages", account="gmail", folder="Входящие/Счета", uidvalidity=8, since_uid=0))
-assert FakeImap.selected == '"' + mail.utf7("Входящие/Счета") + '"'
-# Письмо целиком: html → текст, с другой UIDVALIDITY — ошибка, а не чужое письмо.
-r = out(call("read_message", account="gmail", uidvalidity=8, uid=5))
-assert r["text"] == "Привет мир" and r["subject"] == "Счёт за декабрь", r
-assert call("read_message", account="gmail", uidvalidity=7, uid=5)["isError"]
-# Корзина закрыта и при read_folders "*".
-ctx["perms"]["mail"]["read_folders"].append("*")
-r = call("read_message", account="gmail", folder="[Gmail]/Корзина", uidvalidity=8, uid=5)
-assert r["isError"] and "PermissionDenied" in r["content"][0]["text"], r
-ctx["perms"]["mail"]["read_folders"].pop()
-assert opened == ["gmail"], opened  # все вызовы — в одном соединении ящика
-
-# Права: чужой ящик, папка вне read_folders, адрес вне send_to — отказ с аудитом.
-for name, args in [("list_messages", {"account": "acme"}),
-                   ("list_messages", {"account": "gmail", "folder": "Spam"}),
-                   ("propose_send", {"account": "gmail", "to": "boss@mycompany.com, x@evil.com", "subject": "s", "body": "b"})]:
-    r = call(name, **args)
-    assert r["isError"] and "PermissionDenied" in r["content"][0]["text"], r
-assert not proposed
-out(call("propose_send", account="gmail", to="Boss <Boss@MyCompany.com>", subject="s", body="b"))
-assert proposed[0][0] == "send_mail" and proposed[0][1]["to"] == "Boss <Boss@MyCompany.com>"
-print("ok")
-
-# Опрос UIDNEXT по папкам: будит только на рост, после обрыва — новое соединение и рост за обрыв.
-seq, conns, woke = [10, 10, OSError("timeout"), 12, 12], [], []
+async def reading(t):
+    inbox = SERVER["me@gmail.com"][1]["INBOX"]
+    # Первый запуск — курсор в конец, писем нет; нового нет — пусто; пришло — только оно, заголовки раскодированы.
+    r = await call(t, "list_messages", account="gmail")
+    assert r == {"uidvalidity": 7, "next_uid": 5, "reset": True, "messages": []}, r
+    new = lambda **kw: call(t, "list_messages", account="gmail", **{"uidvalidity": 7, "since_uid": 5, **kw})
+    r = await new()
+    assert r["messages"] == [] and r["next_uid"] == 5 and not r["reset"], r
+    inbox["mails"][9] = MSG
+    r = await new()
+    assert [(m["uid"], m["subject"], m["from"]) for m in r["messages"]] == [(9, "Счёт за декабрь", "Иван <a@x.ru>")] and r["next_uid"] == 9, r
+    # Папку пересоздали: старый курсор не применяется, письмо по старому номеру не отдаётся.
+    inbox["uidvalidity"] = 8
+    assert (await new())["reset"]
+    await refused(t, "read_message", "UIDVALIDITY", account="gmail", uidvalidity=7, uid=5)
+    r = await call(t, "read_message", account="gmail", uidvalidity=8, uid=5)
+    assert (r["text"], r["subject"]) == ("Привет мир", "Счёт за декабрь"), r
+    # Русские имена папок; для разбора у gmail — «Вся почта» и спам, у остальных — всё без корзины и черновиков.
+    assert len((await new(folder="Входящие/Счета", since_uid=0))["messages"]) == 1
+    wide = gateway.issue("a", {"mail": {"accounts": ["*"], "read_folders": ["*"]}})
+    assert (await call(t, "list_folders", account="gmail"))["read"] == ["[Gmail]/Вся почта", "[Gmail]/Спам"]
+    assert (await call(t, "list_folders", account="acme"))["read"] == ["INBOX", "Paperless", "Спам", "Отправленные"]
+    # Чужой ящик и папка вне прав — отказ; корзина закрыта и при «*».
+    await refused(gateway.issue("a", {"mail": {"accounts": ["gmail"], "read_folders": ["*"]}}), "list_messages", account="acme")
+    await refused(t, "list_messages", account="gmail", folder="paperless")
+    await refused(wide, "read_message", account="gmail", folder="[Gmail]/Корзина", uidvalidity=7, uid=1)
 
 
-class Stop(BaseException):  # не Exception: watch его не ловит
-    pass
+async def waking():
+    async def runs(n):
+        return len(await actions.q("SELECT id FROM runs WHERE name = 'agent-a'")) == n
+    letter = lambda uid: SERVER["me@gmail.com"][1]["[Gmail]/&BBIEQQRP- &BD8EPgRHBEIEMA-"]["mails"].update({uid: MSG})
+    await until(lambda: runs(1))  # старт коробки: письма могли прийти, пока она лежала
+    await idle()
+    await asyncio.sleep(0.6)
+    assert await runs(1)  # нового нет — агента не будят
+    letter(10)
+    await until(lambda: runs(2))
+    await idle()
+    # Обрыв связи: опрос входит заново, письмо за время обрыва не потеряно.
+    logins = len(LOGINS)
+    letter(11)
+    for w in OPEN:
+        w.transport.abort()
+    await until(lambda: runs(3))
+    await idle()
+    assert len(LOGINS) > logins
+    # Пауза: письмо не будит; «Включить» — сразу прогон.
+    await api("POST", "/api/schedules/agent-a", json={"action": "pause"})
+    letter(12)
+    await asyncio.sleep(0.8)
+    assert await runs(3)
+    await api("POST", "/api/schedules/agent-a", json={"action": "resume"})
+    await until(lambda: runs(4))
+    await idle()
 
 
-class StatusImap:
-    state = "SELECTED"  # папку оставил прогон: опрос её закрывает
-    closed = 0
+async def sending():
+    letter = {"to": "Boss <Boss@MyCompany.com>", "subject": "Отчёт", "body": "тело", "in_reply_to": "<1@x>"}
 
-    def close(self):
-        StatusImap.closed += 1
-        self.state = "AUTH"
-
-    def list(self):
-        return "OK", MAILRU[:2]
-
-    def status(self, box, what):
-        assert what == "(UIDNEXT)"
-        if box == '"Paperless"':
-            return "OK", [b'"Paperless" (UIDNEXT 1)']
-        assert box == '"INBOX"', box
-        if not seq:
-            raise Stop
-        v = seq.pop(0)
-        if isinstance(v, Exception):
-            raise v
-        return "OK", [f"INBOX (UIDNEXT {v})".encode()]
-
-    def shutdown(self):
-        pass
-
-
-def fake_connect(account):
-    conns.append(account)
-    return StatusImap()
-
-
-async def wake():
-    woke.append(1)
+    async def turn(req):
+        t = gateway.issue("a", PERMS)
+        await refused(t, "propose_send", account="acme", **{**letter, "to": "boss@mycompany.com, x@evil.com"})
+        gateway.RUNS[req["env"]["MCP_TOKEN"]]["perms"] = PERMS
+        for account in ("acme", "gmail"):
+            await call(req["env"]["MCP_TOKEN"], "propose_send", account=account, **letter)
+        return "готово"
+    box.model = turn
+    await api("POST", "/api/send", json={"agent": "a", "text": "отправь"})
+    cards = lambda: [c for c in said() if "reply_markup" in c]
+    await until(lambda: len(cards()) == 2)
+    ids = [r["id"] for r in await actions.q("SELECT id FROM pending_actions ORDER BY id")]
+    assert not SMTP and len(ids) == 2  # без человека ничего не уходит
+    # Правка в панели видна на карточке и уходит в письме.
+    await api("POST", f"/api/actions/{ids[0]}", json={"subject": "Отчёт за декабрь"})
+    assert "Отчёт за декабрь" in [c for c in CALLS if c["method"] == "editMessageText"][-1]["text"]
+    for i in ids:
+        await api("POST", f"/api/actions/{i}", json={"verdict": "approve"})
+    assert len(SMTP) == 2
+    who, to, m = SMTP[0]
+    assert (who, to) == (["me@acme.dev", "x"], ["Boss@MyCompany.com"]), SMTP[0]
+    assert (m["Subject"], m["In-Reply-To"], m.get_content().strip()) == ("Отчёт за декабрь", "<1@x>", "тело"), m
+    assert SMTP[1][0] == ["me@gmail.com", "abcd"]  # пароль Google — без пробелов
+    # Копия — в «Отправленные»; gmail кладёт её сам. Решённое не переигрывается.
+    sent = SERVER["me@acme.dev"][1]["&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-"]["mails"]
+    assert b"In-Reply-To: <1@x>" in sent[99] and not any(99 in f["mails"] for f in SERVER["me@gmail.com"][1].values())
+    await api("POST", f"/api/actions/{ids[0]}", 409, json={"verdict": "approve"})
+    await api("POST", f"/api/actions/{ids[0]}", 409, json={"subject": "x"})
+    assert len(SMTP) == 2
 
 
-mail.connect = fake_connect
-mail.CONNS.clear()  # соединение FakeImap из тестов выше
-try:
-    asyncio.run(mail.watch("gmail", wake, every=0))
-except Stop:
-    pass
-assert conns == ["gmail", "gmail"] and len(woke) == 1 and StatusImap.closed == 2, (conns, woke, StatusImap.closed)
-print("ok watch")
+async def test():
+    await asyncio.start_server(imap, "127.0.0.1", 993, ssl=box._tls())
+    await asyncio.start_server(smtp, "127.0.0.1", 587)
+    await box.start()
+    await waking()
+    await reading(gateway.issue("a", PERMS))
+    await sending()
+
+box.run(test)

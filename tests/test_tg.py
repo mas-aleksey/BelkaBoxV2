@@ -1,126 +1,125 @@
-"""Сообщение из Telegram → текст агенту и ответ агента → Telegram, без сети: бот, база и whisper — фейки.
-
-Запуск: python3 tests/test_tg.py.
-"""
+"""Сообщение из Telegram → текст агенту и ответ агента → Telegram: личка с главным и тема фонового агента."""
 
 import asyncio
-import io
-import os
-import sys
-import tempfile
-from pathlib import Path
-from types import SimpleNamespace as NS
 
-os.environ["TG_ALLOWED_USER_ID"], os.environ["TG_CHAT_ID"] = "42", "-100"
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+import box
+from aiohttp import web
+from box import CALLS, FILES, GROUP, OWNER, REFUSE, said, tell, until
 
-from aiogram.exceptions import TelegramBadRequest  # noqa: E402
-
-import actions  # noqa: E402
-import agents  # noqa: E402
-import tg  # noqa: E402
-import threads  # noqa: E402
-
-agents.WS = Path(tempfile.mkdtemp())
-SENT, SAID, IDS, PLAIN = [], [], [], []
-tg.ALBUM_WAIT = 0.05
+ASKED, SESSION, ANSWER, VOICE = [], [], ["ответ"], ["купи хлеб"]
+box.write("home/workspace.yaml", "admin: true\nmain: {model: opus}\n")
+box.agent("home", "bot")
+box.write("shop/workspace.yaml", "telegram: {chat_id: -100600}\nmain: {}\n")
+box.agent("shop", "seller")
 
 
-def later(value=None):
-    return asyncio.sleep(0, value)
+def model(r):
+    ASKED.append(r["text"].partition("\n\nПоследней строкой")[0])  # без хвоста про JSON-итог, он только у прогонов
+    SESSION.append(r["session"])
+    return ANSWER[0]
 
 
-class Bot:
-    async def get_file(self, file_id):
-        if file_id == "big":
-            raise TelegramBadRequest(None, "Bad Request: file is too big")
-        return NS(file_path=f"photos/{file_id}.jpg")
-
-    async def download_file(self, path, dest=None):
-        if dest is None:
-            return io.BytesIO(b"ogg")
-        Path(dest).write_bytes(path.encode())
-
-    async def send_message(self, text, parse_mode=None, **kw):
-        if parse_mode and PLAIN:
-            raise TelegramBadRequest(None, "can't parse entities")
-        SENT.append((text, parse_mode))
-        return NS(message_id=len(SENT))
+async def whisper(r):
+    form = await r.post()
+    assert r.headers["Authorization"] == "Bearer w" and form["file"].file.read() == b"ogg"
+    return web.json_response({"text": VOICE[0]}) if VOICE[0] else web.Response(status=500)
 
 
-def msg(i, **kw):
-    return NS(**{**dict.fromkeys(("text", "caption", "quote", "photo", "document", "video", "audio", "voice", "media_group_id",
-                                  "reply_to_message")),
-                 "message_id": i, "message_thread_id": 7, "from_user": NS(id=42), "chat": NS(id=42),
-                 "react": lambda r: later(), "reply": lambda t: later(SAID.append(t)), **kw})
+async def asked(n=1):
+    """Что дошло до модели после последнего вызова."""
+    await until(lambda: len(ASKED) >= n)
+    out = ASKED[:]
+    ASKED.clear()
+    return out if n > 1 else out[0]
 
 
-tg.bot = Bot()
-tg.assistant = lambda: "a"
-tg.mine = lambda chat: ["a"]
-agents.load = lambda name: {"workspace": "w"}
-threads.latest = threads.find = lambda *a: later({"id": 5, "agent": "a", "session": "s", "msg_ids": []})
-threads.add_msgs = lambda tid, ids: later(IDS.extend(ids))
-actions.answer = lambda t, mid, text: later("одобрено" if text == "да" else None)
-ROUTED = []
-tg.route = lambda agent, text, tid, m: later(ROUTED.append(text))
+async def message(**to):
+    """Одно и то же в личке и в теме: цитата, файлы, альбом, голосовое."""
+    chat = to.get("chat", OWNER)
+    noise = lambda: [m for m in said(chat) if "20 МБ" in m["text"] or "голосовое" in m["text"]]
+    tell("привет", quote={"text": "цит", "position": 0}, **to)
+    assert await asked() == "Цитата из сообщения: «цит»\n\nпривет"
+
+    n = tell(None, caption="чек", document={"file_id": "f1", "file_unique_id": "u", "file_name": "a.pdf"}, **to)
+    head, path = (await asked()).split("\n\n")
+    assert head == "чек" and path.startswith("/workspace/files/uploads/") and path.endswith(f"-{n}-a.pdf"), path
+    assert (box.WS / f"home{path}").read_bytes() == b"pdf"
+
+    # Альбом — одно сообщение агенту, порядок как в чате; у фото имени нет — берётся у Telegram.
+    photo = lambda i: [{"file_id": f, "file_unique_id": "u", "width": 1, "height": 1} for f in ("small", f"p{i}.jpg")]
+    a, b = (tell(None, media_group_id="g", photo=photo(i), caption=c, **to) for i, c in ((1, "альбом"), (2, None)))
+    head, paths = (await asked()).split("\n\n")
+    assert head == "альбом" and [p.split("-", 2)[2] for p in paths.split("\n")] == [f"{a}-p1.jpg", f"{b}-p2.jpg"], paths
+
+    voice = {"file_id": "v", "file_unique_id": "u", "duration": 1}
+    VOICE[0] = "купи хлеб"
+    tell(None, voice=voice, **to)
+    assert await asked() == "[голосовое] купи хлеб"
+
+    # Не скачалось, не расшифровалось — человеку, а не агенту.
+    was = len(noise())
+    VOICE[0] = ""
+    tell(None, voice=voice, **to)
+    tell(None, document={"file_id": "big", "file_unique_id": "u", "file_name": "x"}, **to)
+    await until(lambda: len(noise()) == was + 2)
+    assert not ASKED
 
 
-async def main():
-    up = agents.WS / "w/workspace/files/uploads"
-    for handler in (tg.dm, tg.reply):  # личка и тема группы — одинаково
-        await handler(msg(1, text="привет", quote=NS(text="цит")))
-        assert ROUTED.pop() == "Цитата из сообщения: «цит»\n\nпривет"
-        await handler(msg(2, text="да"))
-        assert SAID.pop() == "одобрено" and not ROUTED
+async def test():
+    box.model = model
+    box.routes.append(web.post("/whisper/v1/audio/transcriptions", whisper))
+    FILES.update({"f1": b"pdf", "p1.jpg": b"1", "p2.jpg": b"2", "v": b"ogg"})
+    REFUSE["getFile"] = lambda d: "file is too big" if d["file_id"] == "big" else None
+    await box.start()
 
-        await handler(msg(3, caption="чек", document=NS(file_id="f", file_name="a.pdf")))
-        head, path = ROUTED.pop().split("\n\n")
-        assert head == "чек" and path.startswith("/workspace/files/uploads/") and path.endswith("-3-a.pdf"), path
-        assert (up / path.rpartition("/")[2]).read_bytes() == b"photos/f.jpg"
+    await message()  # личка
+    assert not [c for c in CALLS if c["method"] == "createForumTopic"]
 
-        # Альбом — одно сообщение агенту, порядок как в чате; у фото имени нет — берётся у Telegram.
-        del IDS[:]
-        await asyncio.gather(*(handler(msg(i, media_group_id="g", photo=[NS(file_id="s"), NS(file_id=f"p{i}")],
-                                           caption="альбом" if i == 10 else None)) for i in (11, 10)))
-        head, paths = ROUTED.pop().split("\n\n")
-        assert head == "альбом" and [p[-10:] for p in paths.split("\n")] == ["10-p10.jpg", "11-p11.jpg"], paths
-        assert sorted(IDS) == [10, 11] and not ROUTED and not tg.ALBUMS
+    # Первый прогон заводит тему агента и пишет в неё; ответ в теме продолжает разговор, а не заводит новый.
+    tell("/run bot", GROUP)
+    assert await asked() == "Инструкция"
+    out = await until(lambda: [m for m in said(GROUP) if m["text"] == "ответ"])
+    thread = int(out[0]["message_thread_id"])
+    del SESSION[:-1]
+    await message(chat=GROUP, thread=thread)
+    assert len(set(SESSION)) == 1, SESSION
 
-        await handler(msg(4, document=NS(file_id="big", file_name="x")))
-        assert "20 МБ" in SAID.pop() and not ROUTED
+    # /new в личке — новый разговор; реплай на старое сообщение — в тот, где оно было.
+    tell("первый")
+    await asked()
+    await until(lambda: said(OWNER)[-1]["text"] == "ответ")
+    old = said(OWNER)[-1]["id"]
+    tell("/new")
+    await until(lambda: said(OWNER)[-1]["text"].startswith("Новая сессия"))
+    for text, reply in (("в новой", None), ("в старой", old), ("снова в старой", None)):
+        tell(text, reply=reply)
+        assert await asked() == text
+    first, new, back, same = SESSION[-4:]
+    assert first == back == same != new, SESSION[-4:]
 
-        tg.hear = lambda voice: later("купи хлеб")
-        await handler(msg(5, voice=NS(file_id="v")))
-        assert ROUTED.pop() == "[голосовое] купи хлеб"
-
-        async def broken(voice):
-            raise OSError("whisper")
-        tg.hear = broken
-        await handler(msg(6, voice=NS(file_id="v")))
-        assert "голосовое" in SAID.pop() and not ROUTED
-
-    # Реплай на сообщение фонового агента в личке — ему, а не ассистенту.
-    real, tg.route = tg.route, lambda agent, text, tid, m: later(ROUTED.append(agent))
-    threads.latest = lambda *a: later({"id": 6, "agent": "bg", "session": "s", "msg_ids": [1]})
-    await tg.dm(msg(7, text="x"))
-    assert ROUTED.pop() == "bg"
-    tg.route = real
-
-    # Чужой в группе — молча мимо.
-    await tg.reply(msg(8, text="x", from_user=NS(id=1)))
-    assert not ROUTED and not SAID
+    # Чужой — молча мимо; группа чужого воркспейса агента не видит; команды без агента.
+    was = len(said())
+    for to in ({"chat": GROUP, "thread": thread}, {"chat": 7}):
+        tell("впусти", uid=7, **to)
+    tell("/run bot", uid=7, chat=GROUP)
+    tell("/run bot", chat=-100600)
+    assert (await until(lambda: said(-100600)))[0]["text"] == "Агенты: seller, shop"
+    assert len(said()) == was + 1, said()[was:]
+    tell("после чужих", GROUP, thread)  # тем же путём и позже: пропусти бот чужого, модель увидела бы его первым
+    assert await asked() == "после чужих"
+    await box.idle()
+    assert not ASKED, ASKED
 
     # Ответ — с разметкой; отвергнутая разметка — тем же текстом без неё; длинное — частями до 4096.
-    assert await tg.post("a", 42, "**да** <b") == [1] and SENT.pop() == ("<b>да</b> &lt;b", "HTML")
-    PLAIN.append(1)
-    await tg.post("a", 42, "**да** <b")
-    assert SENT.pop() == ("да <b", None)
-    PLAIN.clear()
-    await tg.post("a", 42, "```\n" + "x < y\n" * 2000 + "```")
-    assert len(SENT) > 2 and all(len(t) <= 4096 for t, _ in SENT), [len(t) for t, _ in SENT]
-    assert await tg.post("a", 42, "") == []
+    async def answer(text, n=1):
+        was, ANSWER[0] = len(said(GROUP)), text
+        tell("ещё", GROUP, thread)
+        await asked()
+        return [(m["text"], m.get("parse_mode")) for m in (await until(lambda: len(said(GROUP)) >= was + n and said(GROUP)))[was:]]
+    assert await answer("**да** <b") == [("<b>да</b> &lt;b", "HTML")]
+    long = await answer("```\n" + "x < y\n" * 2000 + "```", 4)
+    assert all(len(t) <= 4096 for t, _ in long) and "".join(t for t, _ in long).count("x &lt; y") == 2000, [len(t) for t, _ in long]
+    REFUSE["sendMessage"] = lambda d: "can't parse entities" if d.get("parse_mode") else None
+    assert await answer("**да** <b") == [("да <b", None)]
 
-
-asyncio.run(main())
-print("tg ok")
+box.run(test)

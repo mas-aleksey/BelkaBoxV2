@@ -50,7 +50,7 @@ include:
 
 ## Устройство
 
-- `src/` — оркестратор на DBOS и Postgres, панель и бот; `tests/` — `python3 tests/test_*.py`.
+- `src/` — оркестратор на DBOS и Postgres, панель и бот; `tests/` — `tests/run.sh`.
 - `skills/box-workspace` — как главному агенту вести свой воркспейс, claude находит его по `--add-dir /opt/box`.
 - `incus/` — Incus в контейнере и его первая настройка; `base/`, `browser/`, `vpn/` — образы контейнеров агентов.
 - Свои правки в коде — `docker compose up -d --build`. Метка версии (`v1.0`) собирает и выкладывает образы:
