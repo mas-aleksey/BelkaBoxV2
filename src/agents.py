@@ -5,14 +5,14 @@
     keys.env                 # ключи почты и сервисов: ими пользуется коробка, агентам не видно, см. keys()
     workspace/               # главный агент — сам воркспейс: это его /workspace и cwd, на запись целиком.
                              # Права — ACL для хостового uid 1000 и root контейнера (1000000)
-      .env                   # секреты: в окружение всем агентам воркспейса, staff/agents/<имя>/.env — поверх
+      .env                   # переменные главного; у фонового — только свои, staff/agents/<имя>/.env
       setup.sh               # что поставить поверх agent-base всем агентам воркспейса, см. flows.bases()
       CLAUDE.md              # инструкции всем: главному — как проектный, остальным — --append-system-prompt
       files/                 # файлы проектов: у фоновых агентов — /workspace/files, только на чтение
       repos/                 # общий рабочий каталог команды: /workspace/repos, на запись
       staff/                 # служебное
         claude/              # CLAUDE_CONFIG_DIR главного: сессии; CLAUDE.md — его инструкции
-        agents/<имя>/        # фоновый: agent.yaml, PROMPT.md, preflight.py; в LXC — /agent, только чтение
+        agents/<имя>/        # фоновый: agent.yaml, PROMPT.md, preflight.py, .env; в LXC — /agent, только чтение
         states/<имя>/        # его состояние и сессии claude: в LXC — /state
 
 Имя агента уникально на всю коробку: по нему ключуются таблицы, workflow DBOS, профили
@@ -528,7 +528,7 @@ def plan(a: dict, acc: dict, token: str) -> dict:
            "CLAUDE_CONFIG_DIR": "/workspace/staff/claude" if a["main"] else "/state/.claude",
            **model_env(acc, not a["resident"])}
     ws = a["workspace"]
-    own = dotenv(inside(ws, wdir / ".env")) | dotenv(inside(ws, a["dir"] / ".env"))  # секреты человека: воркспейса, агента
+    own = dotenv(inside(ws, a["dir"] / ".env"))  # у каждого только свой; у главного — /workspace/.env
     env = {k: v for k, v in own.items() if k not in MODEL_VARS} | env  # служебное — поверх, модель — только из доступа
     # Ретранслятор стоит на GATEWAY: имя нужно для SNI сертификата.
     files = {"/etc/hosts": ("127.0.0.1 localhost\n" + (f"{GATEWAY} {POOL_HOST}\n" if POOL else "")).encode()}

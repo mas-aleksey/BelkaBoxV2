@@ -48,8 +48,8 @@ print(json.dumps({"write": [d for d in ("/agent", "/state", "/workspace/files", 
 agent("w", "echo", CRON, "Инструкция echo")
 write("w/workspace.yaml", "main: {permissions: {agents: {can_ask: ['*']}}}\nnetwork: incusbr-w\n")
 write("w/workspace/CLAUDE.md", "Заказчик — W.\n")
-write("w/workspace/.env", "# c\nA=ws\nB='ws'\nMCP_URL=x\nANTHROPIC_API_KEY=чужой\n")
-write("w/workspace/staff/agents/probe/.env", 'export B="agent"\n')
+write("w/workspace/.env", "A=ws\nB=ws\n")
+write("w/workspace/staff/agents/probe/.env", "# c\nexport B=\"agent\"\nC='c'\nMCP_URL=x\nANTHROPIC_API_KEY=чужой\n")
 write("w/workspace/repos/r/f", "")
 write("w/workspace/setup.sh", "touch /root/made\n")
 write("other/workspace.yaml", "main: {}\n")
@@ -163,8 +163,8 @@ async def surroundings():
     env = seen["env"]
     assert seen["write"] == ["/state"] and seen["setup"] and not seen["yaml"], seen
     assert (STATES / "probe/probe").exists() and req["cwd"] == "/agent"
-    # .env агента поверх .env воркспейса; служебное и доступ к модели — поверх обоих.
-    assert (env["A"], env["B"], env["MCP_URL"], env["ANTHROPIC_API_KEY"]) == ("ws", "agent", box.GATEWAY + "/mcp", "key"), env
+    # Только свой .env, переменных главного нет; служебное и доступ к модели — поверх.
+    assert "A" not in env and [env[k] for k in ("B", "C", "MCP_URL", "ANTHROPIC_API_KEY")] == ["agent", "c", box.GATEWAY + "/mcp", "key"], env
     assert flag(req, "--append-system-prompt") == "Заказчик — W." and flag(req, "--effort") is None and "--add-dir" not in req["argv"]
     assert flag(req, "--model") == "claude-haiku-9" and json.loads(flag(req, "--settings")) == {"cleanupPeriodDays": agents.CLAUDE_KEEP}
     made = [m for m in MADE if m["name"].startswith("run-probe")][-1]

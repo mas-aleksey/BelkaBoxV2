@@ -140,7 +140,7 @@ def access():
         fails("ровно один", agents.access, name)
     # Ключи модели в env агента — только из доступа, а не из .env, который пишет человек.
     (T / ".env").write_text("ANTHROPIC_API_KEY=human\nCLAUDE_CODE_OAUTH_TOKEN=human\nMY=1\n")
-    env = lambda acc: {k: v for k, v in agents.plan(agents.load("own"), agents.access(acc), "t")["env"].items()
+    env = lambda acc: {k: v for k, v in agents.plan(agents.load("t"), agents.access(acc), "t")["env"].items()
                        if k in (*agents.MODEL_VARS, "MY")}
     assert env("sub") == {"MY": "1", "CLAUDE_CODE_OAUTH_TOKEN": "tok"}, env("sub")
     assert env("other") == {"MY": "1", "ANTHROPIC_API_KEY": "ko", "ANTHROPIC_BASE_URL": "https://pool.example:8445"}, env("other")

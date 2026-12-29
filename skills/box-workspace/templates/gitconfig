@@ -1,4 +1,4 @@
-# /workspace/files/gitconfig: ssh-адреса репо — через HTTPS, токен — из GITLAB_TOKEN в .env
+# /workspace/files/gitconfig: ssh-адреса репо — через HTTPS, токен — из GITLAB_TOKEN в .env агента
 [url "https://GITLAB_HOST/"]
 	insteadOf = git@GITLAB_HOST:
 [credential "https://GITLAB_HOST"]

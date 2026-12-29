@@ -1,4 +1,4 @@
-# строки в /workspace/.env воркспейса
+# staff/agents/<имя>/.env
 GIT_CONFIG_GLOBAL=/workspace/files/gitconfig
 GITLAB_TOKEN=
 # приватный индекс uv, ИМЯ — name индекса в pyproject.toml заглавными
