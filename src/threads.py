@@ -15,14 +15,15 @@ SCHEMA = [
         agent       text NOT NULL,
         thread_id   bigint NOT NULL,
         session     text,
-        status      text NOT NULL,                -- running или итог последнего прогона: ok|need_human|error
+        status      text NOT NULL,                -- running или итог последнего прогона: ok|need_human|waiting|error
         msg_ids     bigint[] NOT NULL DEFAULT '{}',
         created_at  timestamptz NOT NULL DEFAULT now(),
         updated_at  timestamptz NOT NULL DEFAULT now())""",
     "CREATE INDEX IF NOT EXISTS threads_msgs ON threads USING gin (msg_ids)",
     "ALTER TABLE threads ADD COLUMN IF NOT EXISTS error text",  # текст ошибки последнего хода, для панели
-    "ALTER TABLE threads ADD COLUMN IF NOT EXISTS title text",  # имя от человека или web.name_chats; пусто — web.title
+    "ALTER TABLE threads ADD COLUMN IF NOT EXISTS title text",  # имя от человека, web.name_chats или task итога; пусто — web.title
     "ALTER TABLE threads ADD COLUMN IF NOT EXISTS key text",
+    "ALTER TABLE threads ADD COLUMN IF NOT EXISTS note text",  # title последнего итога: что с задачей сейчас
     "CREATE UNIQUE INDEX IF NOT EXISTS threads_key ON threads (agent, key)",
 ]
 
@@ -43,17 +44,18 @@ async def set_topic(agent: str, thread: int) -> None:
 
 
 async def save(tid: int | None, agent: str, thread: int, session: str | None, status: str,
-               error: str | None = None, key: str | None = None) -> int:
-    """error — текст ошибки хода; любой следующий save его стирает. key переходит к этому разговору."""
+               error: str | None = None, key: str | None = None,
+               note: str | None = None, title: str | None = None) -> int:
+    """error — текст ошибки хода; любой следующий save его стирает. key переходит к этому разговору; title — только в пустое."""
     if key:
         await q("UPDATE threads SET key = NULL WHERE agent = %s AND key = %s AND id <> %s", agent, key, tid or 0)
     if tid:
         await q("UPDATE threads SET session = coalesce(%s, session), status = %s, error = %s, updated_at = now(), "
-                "thread_id = CASE WHEN thread_id = 0 THEN %s ELSE thread_id END, key = coalesce(%s, key) "
-                "WHERE id = %s", session, status, error, thread, key, tid)
+                "thread_id = CASE WHEN thread_id = 0 THEN %s ELSE thread_id END, key = coalesce(%s, key), "
+                "note = coalesce(%s, note), title = coalesce(title, %s) WHERE id = %s", session, status, error, thread, key, note, title, tid)
         return tid
-    return (await q("INSERT INTO threads (agent, thread_id, session, status, error, key) VALUES (%s, %s, %s, %s, %s, %s) "
-                    "RETURNING id", agent, thread, session, status, error, key))[0]["id"]
+    return (await q("INSERT INTO threads (agent, thread_id, session, status, error, key, note, title) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                    "RETURNING id", agent, thread, session, status, error, key, note, title))[0]["id"]
 
 
 async def by_key(agent: str, key: str) -> int | None:

@@ -1,5 +1,6 @@
 """Панель через HTTP: лента и имена разговоров из журналов claude, файлы и их правка, воркспейсы, вложения, доступ."""
 
+import asyncio
 import json
 import os
 import shutil
@@ -144,10 +145,22 @@ async def titles():
     await until(lambda: names()[tid] == "как дела")
     await api("POST", "/api/threads/999/title", 404, json={"title": "x"})
 
-    # «Ответ не нужен» убирает из ждущих; удаление — вместе с журналом, но не с нерешённой карточкой.
-    await threads.save(tid, "w", 0, None, "need_human")
-    await api("POST", f"/api/threads/{tid}/done", json={})
-    assert (await threads.get(tid))["status"] == "ok"
+    # Задача: ключ и фраза — в списке, имя из итога не затирает имя от человека. Ждущая видна и за пределами последних 200.
+    await api("POST", f"/api/threads/{tid}/title", json={"title": "Моё"})
+    await threads.save(tid, "w", 0, None, "waiting", None, "K-1", "ждёт апрува", "Другое")
+    await actions.q("UPDATE threads SET updated_at = now() - interval '99 days' WHERE id = %s", tid)
+    await actions.q("INSERT INTO threads (agent, thread_id, status) SELECT 'a', 0, 'ok' FROM generate_series(1, 200)")
+    row = lambda: next((t for t in tab.list["threads"] if t["id"] == tid), {})
+    await until(lambda: (row().get("status"), row().get("key"), row().get("note"), row().get("title")) == ("waiting", "K-1", "ждёт апрува", "Моё"))
+    await asyncio.sleep(1.5)
+    assert row(), "ждущая задача пропала из списка"
+    await actions.q("DELETE FROM threads WHERE session IS NULL AND error IS NULL")
+
+    # «✓» убирает из ждущих; удаление — вместе с журналом, но не с нерешённой карточкой.
+    for status in ("need_human", "waiting"):
+        await threads.save(tid, "w", 0, None, status)
+        await api("POST", f"/api/threads/{tid}/done", json={})
+        assert (await threads.get(tid))["status"] == "ok"
     f = ROOT / "staff/claude/projects/-x/m.jsonl"
     card = (await actions.q("INSERT INTO pending_actions (agent, session, tool, summary, payload, status) "
                             "VALUES ('w', 'm', 'send_mail', 's', '{}', 'pending') RETURNING id"))[0]["id"]

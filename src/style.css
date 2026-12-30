@@ -853,16 +853,6 @@ section.busy .bar .stop { display:grid; background:#e90; color:#000; margin-left
 section.stopping .bar .stop { background:#8884; color:inherit; cursor:default }
 /* Панель под курсором с файлом — заметная рамка, иначе непонятно, куда бросать. */
 section.drop { outline:2px dashed oklch(0.68 0.21 var(--hue,250)); outline-offset:-3px }
-/* Пустая область — не надпись, а два действия: открыть список и завести сессию. Текст
-   тут раньше указывал «слева», а сайдбар на узком экране свёрнут по умолчанию и лежит
-   поверх панелей — указывать было не на что, а вернуть его можно только полоской в 14
-   пикселей. Кнопка списка не нужна, когда список и так открыт. */
-#empty { grid-column:1/-1; margin:auto; display:flex; flex-direction:column; gap:8px }
-/* Своё `display` перебивает `hidden` из стилей браузера — та же ловушка, что у баннера
-   ниже: с открытой панелью кнопки оставались на экране под ней. */
-#empty[hidden] { display:none }
-#empty button { padding:8px 14px }
-body:not(.folded) #empty .list { display:none }
 /* Поверх всего и по центру верха: опрос встал, и пока человек не обновит страницу,
    ничего живого в панелях больше не появится. */
 #dead { position:fixed; z-index:50; top:12px; left:50%; transform:translateX(-50%);

@@ -84,7 +84,9 @@ RESULT = ('\n\nПоследней строкой ответа выведи JSON 
           'человека работу не закончить; сделал и предлагаешь продолжить — ok. title — имя разговора в списке: '
           'номер тикета, MR или отправитель первым, потом чем кончилось. tags — '
           'необязательные короткие метки итога для статистики, если промпт их задаёт. Если промпт задаёт ключ '
-          'задачи разговора, добавь "key": новости preflight по этому ключу придут в этот разговор.')
+          'задачи разговора, добавь "key": новости preflight по этому ключу придут в этот разговор — и "task": название '
+          'задачи, 2-4 слова. title тогда — что с задачей сейчас, без номера: чего ждёт или чем кончилась; status — '
+          '"waiting", если своё сделал и дальше ждёт других (ревью, ответ, доставка), ok — задача закончена.')
 
 
 def root(ws: str) -> Path:
@@ -478,11 +480,11 @@ def parse(text: str) -> dict:
     lines = text.strip().splitlines()
     try:
         r = json.loads(lines[-1])
-        if isinstance(r, dict) and isinstance(r.get("message"), str) and r.get("status") in ("ok", "need_human", "error"):
+        if isinstance(r, dict) and isinstance(r.get("message"), str) and r.get("status") in ("ok", "need_human", "waiting", "error"):
             tags = r.get("tags") if isinstance(r.get("tags"), list) else []
-            key = r.get("key") if isinstance(r.get("key"), str) else ""
+            task = {k: r[k].strip()[:100] for k in ("key", "task", "title") if isinstance(r.get(k), str) and r[k].strip()}
             return {"status": r["status"], "message": str(r["message"]), "summary": str(r.get("summary", "")),
-                    "tags": [str(t)[:40] for t in tags[:10]], **({"key": key.strip()[:100]} if key.strip() else {})}
+                    "tags": [str(t)[:40] for t in tags[:10]], **task}
     except (ValueError, IndexError):
         pass
     return {"status": "ok", "message": text.strip() or "(пустой ответ)", "summary": ""}
@@ -512,7 +514,7 @@ async def run(name: str, prompt: str | None, session: str | None,
     finally:
         actions = gateway.revoke(token)
     if prompt is None:  # курсоры preflight: в силу, только если работа сделана
-        settle(a["state"], r.get("status") in ("ok", "need_human") or "events" in r or (r.get("skipped") and r["rc"] == 0))
+        settle(a["state"], r.get("status") in ("ok", "need_human", "waiting") or "events" in r or (r.get("skipped") and r["rc"] == 0))
     return {**r, "actions": actions}
 
 

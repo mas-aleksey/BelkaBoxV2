@@ -314,10 +314,15 @@ print(pathlib.Path("/workspace/files/news").read_text())
     await news('{"K1": "d"}')
     await gate.asked.wait()
     await api("POST", "/api/send", json={"thread": k1, "text": "ок"})
-    ANSWERS.append('{"status": "ok", "message": "взял", "summary": "", "key": " K4 "}')
+    ANSWERS.append('{"status": "waiting", "title": "ждёт апрува", "task": "Ссылка на оплату", "message": "", "summary": "", "key": " K4 "}')
     new = (await api("POST", "/api/send", json={"agent": "par", "text": "возьми K4"}))["thread"]
     await until(lambda: threads.by_key("par", "K4"))
     assert await threads.by_key("par", "K4") == new and len(ASKED) == n + 2 and await flows.waiting() == {k1: ["ок"]}
+    # Ждёт других: статус, имя задачи и фраза — в разговоре; новый прогон фразу не стирает.
+    await threads.save(new, "par", 0, None, "running")
+    t = await threads.get(new)
+    assert (t["title"], t["note"]) == ("Ссылка на оплату", "ждёт апрува"), t
+    await threads.save(new, "par", 0, None, "waiting")
     gate.go.set()
     await until(lambda: len(ASKED) == n + 3)
     await idle()
@@ -393,7 +398,7 @@ async def cleaning():
                             "VALUES (%s, 0, %s, %s, now() - %s * interval '1 day')", who, sid, status, days)
         return sid, f
     ids = iter(range(100))
-    old, fresh, asks = await talk("echo", 4), await talk("echo", 2), await talk("echo", 4, "need_human")
+    old, fresh, asks, waits = await talk("echo", 4), await talk("echo", 2), await talk("echo", 4, "need_human"), await talk("echo", 4, "waiting")
     card, lost, ghost, ghost_new = await talk("echo", 4), await talk("echo", 4, journal_only=True), await talk("gone", 20), await talk("gone", 10)
     await actions.q("INSERT INTO pending_actions (agent, tool, payload, summary, status, thread_id, session) "
                     "VALUES ('echo', 'send_telegram', '{}', 's', 'pending', 0, %s)", card[0])
@@ -405,7 +410,7 @@ async def cleaning():
     done, = await until(lambda: actions.q("SELECT * FROM runs WHERE name = 'purge'"))
     assert done["status"] == "ok" and "разговоров 2, сессий без разговора 1" in done["text"], done
     left = {r["session"] for r in await actions.q("SELECT session FROM threads")}
-    for (sid, f), stays in ((old, 0), (fresh, 1), (asks, 1), (card, 1), (ghost, 0), (ghost_new, 1)):
+    for (sid, f), stays in ((old, 0), (fresh, 1), (asks, 1), (waits, 1), (card, 1), (ghost, 0), (ghost_new, 1)):
         assert (sid in left, f.exists()) == (stays, stays), (sid, stays)
     assert not lost[1].exists() and not sub.exists() and memory.exists() and not await journal("probe") and await journal("job")
     assert {w.name for w in await flows.DBOS.list_workflows_async(status="SUCCESS")} == {"purge"}

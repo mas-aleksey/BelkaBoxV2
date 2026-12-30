@@ -441,15 +441,16 @@ def status(t: dict, waits: dict) -> str:
 
 async def thread_rows(chats: set[str], waits: dict) -> list[dict]:
     rows = await actions.q(
-        "SELECT t.id, t.agent, t.session, t.title, t.error, t.status, t.updated_at, (SELECT count(*) FROM pending_actions p "
+        "SELECT t.id, t.agent, t.session, t.title, t.key, t.note, t.error, t.status, t.updated_at, (SELECT count(*) FROM pending_actions p "
         "WHERE p.session = t.session AND p.status = 'pending') AS pending "
-        "FROM threads t WHERE t.status = 'need_human' OR t.id IN (SELECT id FROM threads ORDER BY updated_at DESC LIMIT 200) "
+        "FROM threads t WHERE t.status IN ('need_human', 'waiting') OR t.id IN (SELECT id FROM threads ORDER BY updated_at DESC LIMIT 200) "
         "OR t.session IN (SELECT session FROM pending_actions WHERE status = 'pending') ORDER BY t.updated_at DESC")
     warm = {c.tid for pool in live.POOL.values() for c in pool if c.proc}  # процесс жив — ответ сразу
     for r in rows:
         session, error = r.pop("session"), r.pop("error")
         # прогон упал до сессии — вместо «…» первая строка ошибки
         r["title"] = r["title"] or (not session and error and error.split("\n")[0][:80]) or await asyncio.to_thread(title, r["agent"], session, r["agent"] in chats, r["status"] == "running")
+        r["note"] = error and error.split("\n")[0][:80] or r["note"]
         r["live"], r["status"] = r["id"] in warm, status(r, waits)
     return rows
 
@@ -602,9 +603,9 @@ async def remove(req: web.Request) -> web.Response:
 
 
 async def done(req: web.Request) -> web.Response:
-    """Ответ не нужен: разговор уходит из «Ждёт вас», агент не запускается."""
+    """Ждать нечего: разговор уходит из ждущих, агент не запускается."""
     await body(req)  # не JSON — чужая форма
-    await actions.q("UPDATE threads SET status = 'ok' WHERE id = %s AND status = 'need_human'", int(req.match_info["id"]))
+    await actions.q("UPDATE threads SET status = 'ok' WHERE id = %s AND status IN ('need_human', 'waiting')", int(req.match_info["id"]))
     return web.json_response({"ok": True})
 
 

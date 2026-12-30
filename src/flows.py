@@ -150,8 +150,8 @@ async def get_session(tid: int) -> str | None:
 
 @DBOS.step()
 async def save(tid: int | None, name: str, thread: int, session: str | None, status: str,
-               error: str | None = None, key: str | None = None) -> int:
-    return await threads.save(tid, name, thread, session, status, error, key)
+               error: str | None = None, key: str | None = None, note: str | None = None, title: str | None = None) -> int:
+    return await threads.save(tid, name, thread, session, status, error, key, note, title)
 
 
 @DBOS.step()
@@ -263,7 +263,7 @@ async def deliver(tid: int | None, name: str, r: dict, reply_to: int | None, qui
     DBOS работают как обычные функции. key итога закрепляет за разговором его задачу."""
     thread = await topic(name)
     tid = await save(tid, name, thread, r["session"], r["status"], r["message"] if r["status"] == "error" else None,
-                     r.get("key"))
+                     r.get("key"), r.get("title"), r.get("task"))
     if r["message"] and not quiet and thread:
         await post(tid, name, thread, r["message"], reply_to)
     await cards(tid, name, thread, r)
@@ -319,12 +319,12 @@ async def purge_step() -> None:
 
 async def purge_work() -> str:
     """Ночная очистка: разговоры без движения дольше retention_days агента, кроме ждущих человека
-    (need_human) и с нерешёнными действиями; тем же сроком файлы сессий, у которых разговора нет;
+    или других (need_human, waiting) и с нерешёнными действиями; тем же сроком файлы сессий, у которых разговора нет;
     затем история DBOS и журнал расписаний."""
     days = {n: c["retention_days"] for n, c in agents.configs().items()}
     gone = []
     for r in await actions.q("SELECT DISTINCT agent FROM threads"):  # и агенты, чьей папки уже нет
-        gone += await threads.delete("agent = %s AND status <> 'need_human' AND updated_at < now() - %s * interval '1 day'",
+        gone += await threads.delete("agent = %s AND status NOT IN ('need_human', 'waiting') AND updated_at < now() - %s * interval '1 day'",
                                      r["agent"], days.get(r["agent"], agents.RETENTION))
     for r in gone:
         agents.forget(r["agent"], r["session"])
