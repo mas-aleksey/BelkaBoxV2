@@ -90,6 +90,7 @@
   #list .item { display: flex; gap: 8px; align-items: center; padding: 6px 10px 6px 18px }
   #list .item.on { background: #8883 }
   .item .nm { flex: 1 }
+  #list .run { display: flex; gap: 8px; padding: 6px 10px; opacity: .6 } #list .run span:first-child { flex: 1 } .run .ago { font-size: 11px }
   .item small { display: block; font-size: 11px; opacity: .55 }
   .item .st { font-size: 11px; opacity: .6 } .item .st[data-id] { color: #2e9e4a; opacity: 1; font-weight: 600 }
   #ask { display: flex; gap: 10px; align-items: center; padding: 6px 14px; border-top: 1px solid #8883; background: #c9a22733 } #ask span { flex: 1 }
@@ -186,7 +187,7 @@ const seen = store("seen", {});  // отметка «готово, не виде
 let first = !localStorage.getItem("seen");
 let cur = +location.hash.slice(1) || null, es = null, LIST = {agents: [], threads: [], defaults: {}}, draft = null, ACTS = [], stick = true;
 // Воркспейс — в URL (?ws=), чтобы ссылка и перезагрузка открывали его же; запасной — последний выбранный.
-let ws = new URLSearchParams(location.search).get("ws") || store("ws", ""), chip = store("chip", ""), SYS = [];
+let ws = new URLSearchParams(location.search).get("ws") || store("ws", ""), chip = store("chip", ""), SYS = [], fsys = null;  // fsys — выбранный скрипт, null — выбран агент chip
 document.body.classList.toggle("folded", narrow() ? !!cur : store("folded", false));
 document.body.classList.add("rfolded");
 $("fold").onclick = () => localStorage.setItem("folded", document.body.classList.toggle("folded"));
@@ -214,16 +215,18 @@ function sec(key, title, n, body, hot = 0, folded = "") {
     `${hot ? `<b class=cnt>${hot}</b>` : ""}${key === "agents" ? "<b data-add title='новый агент'>＋</b>" : ""}</button>${OPEN[key] ? body : folded}</div>`;
 }
 const isMain = a => LIST.defaults[a].chat;
+const scripts = () => SYS.filter(s => s.workspace === ws);
+const scriptOf = t => SYS.find(s => s.runs.some(r => r.thread === t.id))?.name || null;  // разговор завёл скрипт — он в его списке, не у главного
 const team = () => LIST.agents.filter(a => LIST.defaults[a]?.workspace === ws).sort((a, b) => !!isMain(b) - !!isMain(a));  // главный первый
 // ⚑ — что без человека не сдвинется: действие без решения, вопрос без ответа, упавший прогон, пока его не открыли,
 // и агент, который не запускается. Отсюда же числа у агентов и у чужих воркспейсов.
 const due = has => [...LIST.agents.filter(a => has(a) && LIST.defaults[a].error), ...LIST.threads.filter(t => has(t.agent) &&
   (t.pending > 0 || t.status === "need_human" || (t.status === "error" && unread(t))))];
 function agentRow(a) {
-  const d = LIST.defaults[a], ts = LIST.threads.filter(t => t.agent === a), n = due(x => x === a).length, s = SYS.find(x => x.name === `agent-${a}`);
+  const d = LIST.defaults[a], ts = LIST.threads.filter(t => t.agent === a && !scriptOf(t)), n = due(x => x === a).length, s = SYS.find(x => x.name === `agent-${a}` && !x.workspace);
   const now = ts.find(t => t.status === "running") || ts.find(t => t.status === "queued");
   const kind = s ? s.status === "PAUSED" ? "⏸ пауза" : s.next ? `следующий ${soon(s.next)}` : "по письму" : d.chat ? "главный" : "";
-  return `<button class="item${a === chip ? " on" : ""}" data-chip="${esc(a)}" title="${esc(d.error || a)}">` +
+  return `<button class="item${a === chip && !fsys ? " on" : ""}" data-chip="${esc(a)}" title="${esc(d.error || a)}">` +
     `<span class=nm>${d.error ? "⚠ " : ""}${esc(nick(a))}<small>${[kind, d.today && `сегодня ${d.today}`].filter(Boolean).join(" · ")}</small></span>` +
     (now ? `<span class=st data-id="${now.id}" title="открыть разговор">● ${state(now)}</span>` : n || !ts[0] ? "" : `<span class=st>${ago(ts[0].updated_at)}</span>`) +
     (n ? `<b class=cnt>${n}</b>` : "") + "<span class=g title='карточка агента'>⚙</span></button>";
@@ -236,40 +239,43 @@ function drawList() {
   syncUrl();
   const all = team(), main = all.filter(isMain);
   if (LIST.agents.length && !all.includes(chip)) chip = main[0] || "";
+  const sys = scripts(), job = sys.find(s => s.name === fsys);
+  if (!job) fsys = null;
   $("new").hidden = !main.length;
   const waits = w => due(a => LIST.defaults[a]?.workspace === w);
   const dueRow = x => x.id ? row(x, true) : `<button data-chip="${esc(x)}"><span class=tt><span class=ag>${esc(nick(x))}</span>⚠ ${esc(LIST.defaults[x].error.slice(0, 80))}</span></button>`;
   $("ws").innerHTML = ids.map(w => { const {title, icon} = spaces[w], n = waits(w).length;
     return `<button data-ws="${esc(w)}"${w === ws ? " class=on" : ""} title="${esc(title)}"><b>${esc(icon)}</b><span>${esc(title)}</span>${n ? `<i class=cnt>${n}</i>` : ""}</button>`; }).join("");
-  const attn = waits(ws), sys = scripts();
+  const attn = waits(ws);
   const sysRow = s => { const r = s.last;
-    return `<button class=item data-sys="${esc(s.name)}"><span class=nm>${esc(s.title)}<small>${esc(daily(s.cron) || s.cron)}` +
-      `${s.status === "PAUSED" ? " · ⏸ пауза" : ""}</small></span><span class=st>${r ? `${esc(r.status)} ${ago(r.started)}` : ""}</span><span class=g>⚙</span></button>`; };
+    return `<button class="item${s === job ? " on" : ""}" data-sys="${esc(s.name)}"><span class=nm>${esc(s.title)}<small>${esc(daily(s.cron) || s.cron)}` +
+      `${s.status === "PAUSED" ? " · ⏸ пауза" : ""}</small></span><span class=st>${r ? `${{skipped: "пусто", error: "ошибка"}[r.status] || esc(r.status)} ${ago(r.started)}` : ""}</span><span class=g>⚙</span></button>`; };
   const busy = LIST.threads.filter(t => t.status === "running" && all.includes(t.agent)).length;
-  const rows = LIST.threads.filter(t => t.agent === chip);
+  // У скрипта — журнал запусков: был разговор — его строка, не было — чем кончилось.
+  const rows = job ? job.runs.map(r => { const t = LIST.threads.find(t => t.id === r.thread);
+    return [r.started, t ? row(t, false) : `<div class=run title="${esc(when(r.started))}"><span>${r.status === "error" ? "⚠ " : ""}${esc(r.text)}</span><span class=ago>${ago(r.started)}</span></div>`]; })
+    : LIST.threads.filter(t => t.agent === chip && !scriptOf(t)).map(t => [t.updated_at, row(t, false)]);
   let last = "";
   $("list").innerHTML =
     sec("attn", "⚑ Ждёт вас", attn.length, attn.map(dueRow).join("") || "<div class=none>ничего не ждёт</div>", attn.length) +
     (main.length ? sec("agents", "Агенты", all.length + (busy ? ` · <i class=live title="работают сейчас">● ${busy}</i>` : ""), all.map(agentRow).join(""), 0,
       all.filter(a => isMain(a) || a === chip).map(agentRow).join("")) : "") +
-    (sys.length ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join("")) : "") +
+    (sys.length ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join(""), 0, job ? sysRow(job) : "") : "") +
     `<div class="box chats">` +
-    (rows.map(t => (day(t.updated_at) !== last ? `<div class=day>${last = day(t.updated_at)}</div>` : "") + row(t, false)).join("")
-     || "<div class=none>разговоров нет</div>") + "</div>";
+    (rows.map(([ts, html]) => (day(ts) !== last ? `<div class=day>${last = day(ts)}</div>` : "") + html).join("")
+     || `<div class=none>${job ? "запусков" : "разговоров"} нет</div>`) + "</div>";
   $("dname").textContent = spaces[ws]?.title || ws; $("tsys").hidden = !sys.length;
   drawPick();
 }
-const scripts = () => SYS.filter(s => s.workspace === ws);
 function drawPick() {  // выпадашка карточки: агенты или скрипты, по вкладке
   const sys = dtab === "sys", list = sys ? scripts().map(s => [s.name, s.title]) : team().map(a => [a, nick(a)]);
   const html = list.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
-  if (sys && !list.some(([v]) => v === fsys)) fsys = list[0]?.[0];
   if ($("pick").innerHTML !== html) $("pick").innerHTML = html;
   $("pick").value = sys ? fsys : chip;
 }
 function setWs(w) {
   if (w === ws) return;
-  ws = w; chip = ""; localStorage.setItem("ws", JSON.stringify(ws));
+  ws = w; chip = ""; fsys = null; localStorage.setItem("ws", JSON.stringify(ws));
   if (shown()) wsDrawer("info");
 }
 function syncUrl() {
@@ -320,22 +326,21 @@ $("nav").onclick = async e => {
     return;
   }
   if (k) { OPEN[k.dataset.sec] = !OPEN[k.dataset.sec]; localStorage.setItem("open", JSON.stringify(OPEN)); drawList(); }
-  else if (y) { fsys = y.dataset.sys; wsDrawer("sys"); }
   else if (r) open(+r.dataset.id);
-  else if (c) {
-    select(c.dataset.chip);
-    if (e.target.closest(".g")) wsDrawer("agent");
-    else if (narrow()) $("list").querySelector(".item.on").scrollIntoView({behavior: "smooth"});  // его разговоры — ниже
+  else if (c || y) {
+    if (c) select(c.dataset.chip); else select(chip, y.dataset.sys);
+    if (e.target.closest(".g")) wsDrawer(c ? "agent" : "sys");
+    else if (narrow()) $("list").querySelector(".item.on").scrollIntoView({behavior: "smooth"});  // разговоры — ниже
   }
 };
-// Выбранный агент один на список слева и вкладку «Агенты» карточки.
+// Выбранный агент или скрипт один на список слева и карточку.
 const shown = t => !document.body.classList.contains("rfolded") && (!t || t === dtab);  // открыта ли карточка, на вкладке ли t
-function select(agent) {
-  const same = agent === chip;
-  chip = agent; localStorage.setItem("chip", JSON.stringify(chip)); drawList();
-  if (!same && (shown("agent") || shown("files"))) tab(dtab);
+function select(agent, sys = null) {
+  const same = agent === chip && sys === fsys;
+  chip = agent; fsys = sys; localStorage.setItem("chip", JSON.stringify(chip)); drawList();
+  if (!same && shown() && dtab !== "info") tab(sys ? "sys" : dtab === "sys" ? "agent" : dtab);
 }
-$("pick").onchange = () => { if (dtab === "sys") { fsys = $("pick").value; tab("sys"); } else select($("pick").value); };
+$("pick").onchange = () => dtab === "sys" ? select(chip, $("pick").value) : select($("pick").value);
 // Новый разговор с главным агентом — сразу пустое окно, как в панели ассистента: разговор заводит первое сообщение.
 $("new").onclick = () => {
   const agent = LIST.agents.find(a => LIST.defaults[a].chat && LIST.defaults[a].workspace === ws);
@@ -346,9 +351,9 @@ $("new").onclick = () => {
 };
 
 function open(id) {  // разговор из «Требует внимания» — переключает на свой воркспейс
-  const a = LIST.threads.find(t => t.id === id)?.agent, w = LIST.defaults[a]?.workspace;
+  const t = LIST.threads.find(t => t.id === id), a = t?.agent, w = LIST.defaults[a]?.workspace;
   if (w) setWs(w);
-  if (a) select(a);
+  if (a) select(a, scriptOf(t));
   enter(id, a || draft); drawList();
 }
 // Окно разговора с чистого листа: id null — новый. Недописанное остаётся у своего разговора.
@@ -374,8 +379,9 @@ function connect() {
   es = new EventSource("/api/stream" + (cur ? `?thread=${cur}` : ""));
   $("win").hidden = !cur && !draft; $("empty").hidden = !$("win").hidden;
   es.addEventListener("list", e => {
-    const now = () => JSON.stringify([chip, LIST.defaults[chip]?.now]), was = now();
+    const now = () => JSON.stringify([chip, LIST.defaults[chip]?.now]), was = now(), old = LIST.threads;
     LIST = JSON.parse(e.data);
+    if (LIST.threads.some(t => LIST.defaults[t.agent]?.chat && !old.some(o => o.id === t.id))) loadSys();  // новый разговор мог завести скрипт
     drawList();
     if (shown("agent") && now() !== was) loadAgent();  // прогон начался, сменил этап или кончился
     const t = LIST.threads.find(t => t.id === cur);
@@ -413,7 +419,7 @@ const dur = r => { const s = (new Date(r.finished) - new Date(r.started)) / 1000
 function wsDrawer(t = dtab) {
   document.body.classList.remove("rfolded"); sessionStorage.setItem("ropen", 1);  // перезагрузка откроет снова
   $("limsum").textContent = $("wslim").textContent = "…"; loadLimits(ws);
-  drawList(); tab(t);
+  tab(t);
 }
 // Имя семейства (opus) — самая новая модель каталога, как agents.latest.
 const model = m => LIST.models?.find(x => x.id === m || x.id.includes(`-${m}-`));
@@ -551,8 +557,7 @@ $("dbody").onclick = async e => {
 
 $("dbody").onchange = e => e.target.dataset.keep ? setKeep(e.target) : setMain(e.target.dataset.main, e.target.value).then(loadWs);
 
-// Расписания: у агентов — следующий запуск в строке; скрипты (purge) — своей строкой, карточка — что делает, пауза, запуск и последний итог.
-let fsys = null;
+// Расписания: у агентов — следующий запуск в строке; скрипты — своей строкой, карточка — что делает, пауза, запуск и последний итог.
 async function loadSys() {
   SYS = await fetch("/api/schedules").then(r => r.json());
   drawList();
@@ -560,7 +565,7 @@ async function loadSys() {
 }
 function loadJob() {
   const s = SYS.find(x => x.name === fsys); if (!s) return;
-  jobCard([["Запуск", `<code>${esc(s.cron)}</code>`]], s, s.last, null, null, `<p>${esc(s.about)}</p>`);
+  jobCard([["Запуск", esc(daily(s.cron) || s.cron)]], s, s.last, null, null, `<p>${esc(s.about)}</p>`);
 }
 let tick = 0;
 setInterval(() => {
@@ -691,7 +696,8 @@ function tab(t) {
   for (const b of $("drawer").querySelectorAll("[data-tab]")) { b.classList.toggle("on", b.dataset.tab === t); if (b.parentNode.id === "prow") b.hidden = t === "sys"; }
   if (t === "files") $("tagent").classList.add("on");
   $("prow").hidden = t === "info"; $("tree").hidden = t !== "files"; $("dbody").hidden = t === "files";
-  $("dbody").replaceChildren(); $("tree").replaceChildren(); drawPick();
+  fsys = t === "sys" ? fsys || scripts()[0].name : t === "info" ? fsys : null;
+  $("dbody").replaceChildren(); $("tree").replaceChildren(); drawList();
   ({info: loadWs, agent: loadAgent, sys: loadJob, files: loadFiles})[t]();
 }
 $("frow").onclick = $("prow").onclick = e => { if (e.target.dataset.tab) tab(e.target.dataset.tab); };

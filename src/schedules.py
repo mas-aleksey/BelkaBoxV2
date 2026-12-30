@@ -28,8 +28,14 @@ SCHEMA = [
     "CREATE TABLE IF NOT EXISTS paused (agent text PRIMARY KEY)",  # пауза trigger.mail: расписания DBOS у него нет
 ]
 
-# Скрипты в панели: имя, что делает и в каком воркспейсе показан; сама очистка — на всю коробку.
-SCRIPTS = {"purge": ("Очистка", "Удаляет старые разговоры и историю запусков", "assistant")}
+
+
+def scripts() -> dict[str, tuple]:
+    """Скрипты в панели: расписание → имя, что делает, в каком воркспейсе показан. Сама очистка — на всю коробку."""
+    return {"purge": ("Очистка", "Удаляет старые разговоры и историю запусков.", "assistant")} | {
+        f"agent-{n}": ("Разбор дня", "Главный агент перечитывает ваши разговоры с ним с прошлого разбора, записывает важное "
+                       "в память и заметки и чинит битые ссылки. Разговоров не было — модель не запускается.", n)
+        for n, c in agents.configs().items() if c["main"]}
 
 
 async def init() -> None:
@@ -38,16 +44,17 @@ async def init() -> None:
 
 
 async def listing() -> list[dict]:
-    out = []
+    out, known = [], scripts()
     for s in sorted(await DBOS.list_schedules_async(), key=lambda s: s["schedule_name"]):
         now = datetime.now(ZoneInfo(s["cron_timezone"] or "UTC"))
-        title, about, ws = SCRIPTS.get(s["schedule_name"], (s["schedule_name"], "", None))
+        title, about, ws = known.get(s["schedule_name"], (s["schedule_name"], "", None))
+        log = await runs(s["schedule_name"], 60 if ws else 1)  # у скрипта журнал — его список в панели
         out.append({"name": s["schedule_name"], "title": title, "about": about, "workspace": ws, "cron": s["schedule"], "status": s["status"],
                     "next": croniter(s["schedule"], now).get_next(datetime) if s["status"] == "ACTIVE" else None,
-                    "last": next(iter(await runs(s["schedule_name"], 1)), None)})
+                    "last": next(iter(log), None), "runs": log if ws else []})
     for n, c in agents.configs().items():  # только trigger.mail: расписания DBOS нет, пауза — своя таблица
         if c["mail"] and not c["cron"]:
-            out.append({"name": f"agent-{n}", "workspace": None, "status": "PAUSED" if await paused(n) else "ACTIVE", "next": None})
+            out.append({"name": f"agent-{n}", "workspace": None, "status": "PAUSED" if await paused(n) else "ACTIVE", "next": None, "runs": []})
     return out
 
 

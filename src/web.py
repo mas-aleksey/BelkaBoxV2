@@ -486,7 +486,7 @@ async def pump(r: web.StreamResponse, tid: int) -> None:
                 c = agents.load(name)
                 defaults[name] = {"title": c["title"], "model": c["model"], "effort": c["effort"], "workspace": ws, "chat": live.is_chat(c),
                                   "cron": c["cron"], "mail": bool(c["mail"]), "error": failing.get(f"agent-{name}"),
-                                  "now": flows.now(name), "today": today.get(f"agent-{name}", 0)}
+                                  "now": flows.now(name), "today": 0 if c["main"] else today.get(f"agent-{name}", 0)}
             except Exception as e:  # кривой agent.yaml одного агента — не повод ронять панель
                 defaults[name] = {"workspace": ws, "error": str(e)}
         spaces = {}
@@ -613,16 +613,18 @@ async def list_schedules(req: web.Request) -> web.Response:
 
 
 async def agent_info(req: web.Request) -> web.Response:
-    """Шторка агента: паспорт, расписание (если есть cron), последний запуск и последний с работой."""
+    """Шторка агента: паспорт, расписание (если есть cron), последний запуск и последний с работой.
+    У главного cron — скрипт «Разбор дня» со своей карточкой, здесь его нет."""
     name = req.match_info["name"]
     if name not in agents.names():
         raise web.HTTPNotFound()
     c = agents.load(name)
-    sched = next((s for s in await schedules.listing() if s["name"] == f"agent-{name}"), None)
-    last, work = [next(iter(await schedules.runs(f"agent-{name}", 1, w)), None) for w in (False, True)]
-    out = {k: c[k] for k in ("model", "effort", "retention_days", "cron", "mail", "resident", "workspace")} | {
-        "schedule": sched and {k: sched[k] for k in ("name", "status", "next")}, "last": last, "work": work,
-        "stats": await schedules.stats(f"agent-{name}")}
+    job = "" if c["main"] else f"agent-{name}"
+    sched = next((s for s in await schedules.listing() if s["name"] == job), None)
+    last, work = [next(iter(await schedules.runs(job, 1, w)), None) for w in (False, True)]
+    out = {k: c[k] for k in ("model", "effort", "retention_days", "mail", "resident", "workspace")} | {
+        "cron": job and c["cron"], "schedule": sched and {k: sched[k] for k in ("name", "status", "next")}, "last": last, "work": work,
+        "stats": await schedules.stats(job)}
     return web.json_response(out, dumps=DUMPS)
 
 

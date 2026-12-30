@@ -62,6 +62,12 @@ async def test():
     assert links == ["- /workspace/files/stands.md: plan.md", "- /workspace/files/stands.md: /workspace/files/old.md",
                      "- /personal/INDEX.md: dog.md"], links
     assert not [c for c in box.said() if "Разбор" in str(c)]  # записывать нечего — человеку ничего
+    # В панели разбор — скрипт воркспейса со своим журналом, а не расписание в карточке главного.
+    s, = [x for x in await api("GET", "/api/schedules") if x["name"] == "agent-w"]
+    assert (s["title"], s["workspace"]) == ("Разбор дня", "w") and [(x["status"], x["thread"]) for x in s["runs"]] == [
+        ("ok", r["thread"]), ("skipped", None)], s
+    card = await api("GET", "/api/agents/w")
+    assert not card["cron"] and not card["schedule"] and not card["last"], card
     # Сам разбор — не разговор; уже разобранное второй раз не идёт.
     n = len(ASKED)
     assert (await review(3))["status"] == "skipped" and len(ASKED) == n
