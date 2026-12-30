@@ -126,26 +126,17 @@
   #board i { padding: 1px 6px; border-radius: 5px; font-style: normal; background: #8883 } #board i.hot { background: #c93c37; color: #fff }
   #board [data-done] { margin: -8px -9px -8px -4px; padding: 8px 10px; font-size: 14px; background: none }
   @media (max-width: 700px) { #board { grid-template-columns: repeat(4, 82%); scroll-snap-type: x mandatory } #board > div { scroll-snap-align: center } #board .you { order: -1 } }
-  #board button.on { border-color: oklch(.62 .17 250); box-shadow: 0 0 0 1px oklch(.62 .17 250) }
   #win { grid-column: 1/-1 !important; grid-row: 1/-1 !important }
   details.prompt > summary { cursor: pointer; font-family: system-ui, sans-serif }
   .pin { -webkit-line-clamp: 1 }
   .stopping #stop { opacity: .4; pointer-events: none }
   #back, #dclose { display: none }
-  /* Разговор с доски: доска слева, он справа. На телефоне — вместо доски. */
-  @media (min-width: 701px) {
-    [data-part=board]:not(.root) #win { display: grid; grid-template: auto 1fr auto auto auto / minmax(0, 1fr) clamp(380px, 38%, 700px) }
-    [data-part=board]:not(.root) #win > * { grid-column: 2; min-width: 0; min-height: 0 }
-    [data-part=board]:not(.root) #win > #board { grid-area: 1 / 1 / -1 / 2; border-right: 1px solid #8884 }
-    [data-part=board] #back { display: block; order: 1; font-size: 0 } [data-part=board] #back::before { content: "✕"; font-size: 14px }
-  }
   @media (max-width: 700px) {
     #top { --aw: 100vw }
     aside#nav { width: var(--aw) }
     #fold, #rfold { display: none }
     #back, #dclose { display: inline-block }
     aside.files .row b { padding-right: 36px }  /* ширина ← */
-    [data-part=board]:not(.root) #board { display: none }
     #top { overflow: hidden } #panes { grid-template-rows: 100% } #win { height: 100% }
     #mid { flex-direction: column-reverse } #rail { width: auto; flex-direction: column-reverse; border: 0; border-top: 1px solid #8884 }
     #parts { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; padding: 3px 4px 6px } #parts button { padding: 5px 0 4px; font-size: 11px }
@@ -174,7 +165,7 @@
 <button id="fold" title="список разговоров" aria-label="скрыть или показать список разговоров"></button>
 <div id="panes">
   <section id="win" style="--w:60;--h:24">
-    <header id="hd"><button id="back" title="закрыть разговор">←</button><span class="who" id="who"></span></header>
+    <header id="hd"><button id="back" title="к списку">←</button><span class="who" id="who"></span></header>
     <div id="board"></div>
     <div class="logbox" id="logbox"><div class="pin" id="pin" hidden></div><div class="log" id="log"><div id="msgs"></div><div id="live" class="msg assistant" hidden></div><div id="wait" class="msg note" hidden>агент работает…</div><div id="err" class="msg" hidden style="color:#e55;white-space:pre-wrap"></div></div><button class="down" id="down" type="button" hidden title="к последнему ответу">↓</button></div>
     <div class="queue" id="queue" hidden></div>
@@ -324,15 +315,15 @@ function boardCard(x) {
   const tag = (text, hot) => text ? `<i${hot ? " class=hot" : ""}>${esc(text)}</i>` : "";
   if (!x.id) return `<button data-chip="${esc(x)}"><b>${esc(nick(x))}</b><span>${esc(LIST.defaults[x].error.slice(0, 120))}</span><small>${tag("не запускается", 1)}</small></button>`;
   const due = x.status !== "ok" && x.due;
-  return `<button data-id="${x.id}"${x.id === cur ? " class=on" : ""}><b>${esc(x.title)}</b><span>${esc(x.note || "")}</span><small>${tag(broken(x) && "сломалось", 1)}${tag(x.pending > 0 && "⚑ нужно решение")}` +
+  return `<button data-id="${x.id}"><b>${esc(x.title)}</b><span>${esc(x.note || "")}</span><small>${tag(broken(x) && "сломалось", 1)}${tag(x.pending > 0 && "⚑ нужно решение")}` +
     `${tag(due && `до ${due.slice(8)}.${due.slice(5, 7)}`, due && new Date(due) - Date.now() < 3 * 864e5)}${tag(ticket(x))}<em>${esc(nick(x.agent))} · ${state(x)}</em>` +
     `${asks(x) || x.status === "waiting" || (broken(x) && !x.pending) ? `<i data-done="${x.id}" title="в готовые">✓</i>` : ""}</small></button>`;
 }
 function drawBoard() {
-  const on = part === "board";
-  $("board").hidden = !on; $("hd").hidden = $("logbox").hidden = on && !cur; $("form").hidden = !cur && !draft;
-  if (!LIST.workspaces) return;
-  if (!cur) head();
+  const on = part === "board" && !cur;
+  $("board").hidden = !on; $("hd").hidden = $("logbox").hidden = on; $("form").hidden = !cur && !draft;
+  if (cur || !LIST.workspaces) return;
+  head();
   if (on) $("board").innerHTML = columns().map(([name, hue, xs], i) => `<div style="${hue}"${i === 1 ? " class=you" : ""}><h4>${name}<span>${xs.length}</span></h4>${xs.map(boardCard).join("")}</div>`).join("");
 }
 $("board").onclick = e => {
@@ -435,21 +426,21 @@ function go(p) {
 }
 const home = () => go("board");
 $("new").onclick = () => { go("chats"); if (narrow()) document.body.classList.add("folded"); $("text").focus(); };
-// В каком разделе живёт разговор; открытый с доски остаётся рядом с ней.
-const place = t => part === "board" ? part : !t ? "chats" : scriptOf(t) ? "sys" : boarded().has(t.id) ? "board"
+// В каком разделе живёт разговор; открытый с доски остаётся на ней.
+const place = t => part === "board" && columns().some(c => c[2].includes(t)) ? part : scriptOf(t) ? "sys" : boarded().has(t.id) ? "board"
   : part === "agents" || !isMain(t.agent) ? "agents" : "chats";
 function start() {  // первый список: доска или разговор из ссылки
   const t = LIST.threads.find(t => t.id === cur), w = LIST.defaults[t?.agent]?.workspace;
   if (w) setWs(w);
   if (!cur) home();
-  else { part = place(t); if (t) { chip = t.agent; fsys = scriptOf(t); } drawList(); }
+  else { part = t ? place(t) : "chats"; if (t) { chip = t.agent; fsys = scriptOf(t); } drawList(); }
   if (sessionStorage.getItem("ropen")) wsDrawer();
 }
 
 function open(id) {  // разговор чужого воркспейса переключает на свой
   const t = LIST.threads.find(t => t.id === id), a = t?.agent, w = LIST.defaults[a]?.workspace;
   if (w) setWs(w);
-  part = place(t);
+  part = t ? place(t) : "chats";
   enter(id, a || draft);
   if (a) select(a, scriptOf(t) || fsys); else drawList();
 }
