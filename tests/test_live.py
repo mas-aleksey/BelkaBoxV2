@@ -111,7 +111,8 @@ async def queue(tid, tab):
         await settled(tid)
         assert [r["text"] for r in ASKED] == ["долго", "раз", "два"], ASKED
         g.set()
-    await until(lambda: tab.meta["queued"] == [] and tab.feed[-1]["text"] == "ответ: два")
+    # остановленный «долго» отпущен последним и может дописать ответ после «два»
+    await until(lambda: tab.meta["queued"] == [] and "ответ: два" in [x["text"] for x in tab.feed[-2:]])
     assert await api("POST", f"/api/threads/{tid}/stop") == {"ok": False}
 
 
