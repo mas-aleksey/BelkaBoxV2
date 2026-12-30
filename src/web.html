@@ -73,8 +73,10 @@
   #ws .on b { border-color: #2e9e4a; background: #2e9e4a33 }
   #ws span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   #ws .cnt { position: absolute; top: -4px; right: -2px; font-style: normal }
-  #wsbar #wsadd { width: 30px; height: 30px; border: 1px solid #8886; border-radius: 6px; font-size: 15px }
-  #foot { display: flex; border-top: 1px solid #8884 } #foot button { padding: 10px 14px; border: 0; border-radius: 0 } #more { flex: 1; text-align: left }
+  #wsside { display: grid; gap: 4px }
+  #wsbar #wsside button { width: 30px; height: 30px; border: 1px solid #8886; border-radius: 6px; font-size: 15px }
+  #wsbar #wsside #wsgear { font-size: 21px; line-height: 1 }
+  #files { padding: 10px 14px; border: 0; border-top: 1px solid #8884; border-radius: 0; text-align: left }
   #dbody textarea { display: block; width: 100%; height: 240px; margin: 4px 0; padding: 4px 6px; font: 12px ui-monospace, monospace;
     color: inherit; background: none; border: 1px solid #8884; border-radius: 4px; box-sizing: border-box }
   /* Блоки списка: у каждого свой оттенок, полоса слева и заливка; разговоры серые. */
@@ -109,16 +111,20 @@
   #dbody table { width: 100%; border-collapse: collapse; font-size: 12px }
   #dbody td, #dbody th { padding: 4px 0; border-bottom: 1px solid #8883; text-align: right } #dbody td:first-child { text-align: left }
   #dbody p { margin: 0 0 16px }
-  /* Экран «Статус»: у каждой группы свой оттенок, как у блоков списка. */
-  #board { flex: 1; overflow: auto; padding: 16px 14px; background: Canvas } #board > * { max-width: 860px; margin: 0 auto 20px }
-  #board b.cap, #board summary { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: oklch(.62 var(--c, .15) var(--hue, 0)) }
-  #board summary { display: list-item; cursor: pointer }
-  #board button { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 80px; gap: 4px 12px; align-items: baseline; width: 100%; margin-bottom: 3px; padding: 10px 12px; text-align: left; font-size: 14px;
-    border: 0; border-left: 4px solid oklch(.62 var(--c, .15) var(--hue, 0)); border-radius: 0; background: oklch(.62 var(--c, .15) var(--hue, 0) / .12) }
-  #board button:hover { background: oklch(.62 var(--c, .15) var(--hue, 0) / .2) }
-  #board b { overflow-wrap: anywhere } #board span::first-letter { text-transform: uppercase } #board small { text-align: right; font-size: 12px; font-weight: 400; opacity: .6 } #board .old { font-weight: 600; opacity: 1; color: #e55 }
-  #board [data-done] { margin: -10px -12px -10px 0; padding: 10px 12px; font-size: 14px }
-  @media (max-width: 700px) { #board button { grid-template-columns: minmax(0, 1fr) auto } #board button > span { grid-row: 2; grid-column: 1/-1 } }
+  /* Доска: колонка — статус, карточка — задача. На телефоне колонки листаются вбок, первой — «Нужен ты». */
+  #board { flex: 1; overflow: auto; display: grid; grid-template-columns: repeat(4, minmax(190px, 1fr)); gap: 10px; padding: 14px; background: Canvas }
+  #board[hidden] { display: none }
+  #board > div { padding: 8px; border-radius: 10px; background: #8881 }
+  #board h4 { display: flex; gap: 8px; align-items: center; margin: 2px 4px 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em }
+  #board h4::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: oklch(.65 var(--c, .15) var(--hue, 0)) } #board h4 span { margin-left: auto; opacity: .55 }
+  #board button { display: block; width: 100%; margin-bottom: 8px; padding: 9px 10px; text-align: left; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere;
+    background: Canvas; border: 1px solid #8884; border-radius: 8px; box-shadow: 0 1px 2px #0002 }
+  #board button:hover { border-color: #8889 }
+  #board button b { display: block; font-size: 14px } #board button > span { display: block; opacity: .75 } #board button > span::first-letter { text-transform: uppercase }
+  #board small { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: 11.5px } #board em { margin-left: auto; font-style: normal; opacity: .6 }
+  #board i { padding: 1px 6px; border-radius: 5px; font-style: normal; background: #8883 } #board i.hot { background: #c93c37; color: #fff }
+  #board [data-done] { margin: -8px -9px -8px -4px; padding: 8px 10px; font-size: 14px; background: none }
+  @media (max-width: 700px) { #board { grid-template-columns: repeat(4, 82%); scroll-snap-type: x mandatory } #board > div { scroll-snap-align: center } #board .you { order: -1 } }
   #win { grid-column: 1/-1 !important; grid-row: 1/-1 !important }
   details.prompt > summary { cursor: pointer; font-family: system-ui, sans-serif }
   .pin { -webkit-line-clamp: 1 }
@@ -146,8 +152,8 @@
 </head>
 <body>
 <div id="top">
-<aside id="nav"><div id="wsbar"><div id="ws"></div><button id="wsadd" title="новый воркспейс">＋</button></div><button id="new" hidden>+ Новый разговор</button><div id="list"></div>
-  <div id="foot"><button id="more"></button><button id="files">Файлы</button></div>
+<aside id="nav"><div id="wsbar"><div id="ws"></div><div id="wsside"><button id="wsadd" title="новый воркспейс">＋</button><button id="wsgear" title="настройки воркспейса">⚙</button></div></div><button id="new" hidden>+ Новый разговор</button><div id="list"></div>
+  <button id="files">Файлы</button>
   <details id="lims"><summary title="занято за 5 часов · за неделю">Лимиты<span id="limsum"></span></summary><div id="wslim"></div></details></aside>
 <button id="fold" title="список разговоров" aria-label="скрыть или показать список разговоров"></button>
 <div id="panes">
@@ -199,7 +205,7 @@ let ws = new URLSearchParams(location.search).get("ws") || store("ws", ""), chip
 document.body.classList.toggle("folded", narrow() ? !!cur : store("folded", false));
 document.body.classList.add("rfolded");
 $("fold").onclick = () => localStorage.setItem("folded", document.body.classList.toggle("folded"));
-$("back").onclick = () => { if (!MORE) home(); document.body.classList.remove("folded"); };
+$("back").onclick = () => { const card = cur && boarded().has(cur); home(); if (!card) document.body.classList.remove("folded"); };  // с карточки — на доску
 
 const day = ts => { const d = new Date(ts), t = new Date(); t.setHours(0, 0, 0, 0);
   const n = Math.round((t - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
@@ -208,15 +214,15 @@ const state = t => t.status === "queued" ? "в очереди" : ago(t.updated_a
 const asks = t => t.status === "need_human" && !t.pending;  // с карточкой — ждёт решения по ней, а не «убрать»
 const done = id => api(`/api/threads/${id}/done`, {}).catch(() => alert("не сохранилось"));
 const nick = a => LIST.defaults?.[a]?.title || a;  // имя агента для человека: title из настроек
-const label = t => t.key && !t.title.includes(t.key) ? `${t.key} ${t.title}` : t.title;
+const ticket = t => t.key && !t.title.toLowerCase().includes(t.key.toLowerCase()) ? t.key : "";  // ключ, если название его не повторяет
+const label = t => `${ticket(t)} ${t.title}`.trim();
 const row = t => `<button data-id="${t.id}" class="${t.id === cur ? "open" : ""}${t.status === "running" ? " busy" : ""}" title="#${t.id} · ${esc(t.status)}">` +
   `<i class=ctx></i><span class=meta><span class=rename data-name="${t.id}" title="переименовать">✎︎</span>${t.live || t.status === "running" ? `<b class=live title="${t.status === "running" ? "работает" : "процесс жив: ответ сразу"}">●</b>` : ""}<span class=ago>${state(t)}</span></span><span class=tt>` +
   `${t.pending > 0 ? "⚑ " : t.status === "need_human" ? "❓ " : t.status === "error" ? "⚠ " : ""}` +
   `${esc(label(t).length > 42 ? label(t).slice(0, 42) + "…" : label(t))}</span></button>`;
 
-// Сверху «Статус», ниже — разговоры главного. По кнопке внизу (MORE) — настройки, агенты, скрипты расписания и разговоры
-// выбранного агента (chip). Выбран всегда кто-то один, по умолчанию главный: он первый в списке.
-let MORE = false;
+// Сверху доска, ниже — агенты, скрипты расписания и разговоры выбранного агента (chip). Выбран всегда кто-то один,
+// по умолчанию главный: он первый в списке. Задачи с доски в разговорах не повторяются.
 const unread = t => seen[t.id] !== t.updated_at;
 const daily = c => { const m = /^(\d+) (\d+) \* \* \*$/.exec(c); return m && `ежедневно в ${m[2].padStart(2, "0")}:${m[1].padStart(2, "0")}`; };
 const sec = (key, title, n, body) => `<div class="box ${key}"><div class=sec><span>${title} · ${n}</span>` +
@@ -226,7 +232,7 @@ const scripts = () => SYS.filter(s => s.workspace === ws);
 const scriptOf = t => SYS.find(s => s.runs.some(r => r.thread === t.id))?.name || null;  // разговор завёл скрипт — он в его списке, не у главного
 const team = () => LIST.agents.filter(a => LIST.defaults[a]?.workspace === ws).sort((a, b) => !!isMain(b) - !!isMain(a));  // главный первый
 // Что без человека не сдвинется: действие без решения, вопрос без ответа, упавший прогон (задача — всегда, остальное —
-// пока не открыли) и агент, который не запускается. Отсюда верх «Статуса» и числа у агентов и воркспейсов.
+// пока не открыли) и агент, который не запускается. Отсюда «Нужен ты» на доске и числа у агентов и воркспейсов.
 const due = has => [...LIST.agents.filter(a => has(a) && LIST.defaults[a].error), ...LIST.threads.filter(t => has(t.agent) &&
   (t.pending > 0 || t.status === "need_human" || (t.status === "error" && (t.key || unread(t)))))];
 const waits = w => due(a => LIST.defaults[a]?.workspace === w);
@@ -250,7 +256,7 @@ function drawList() {
   if (LIST.agents.length && !all.includes(chip)) chip = main[0] || "";
   const sys = scripts();
   if (!sys.some(s => s.name === fsys)) fsys = null;
-  const job = MORE && sys.find(s => s.name === fsys), who = MORE ? chip : main[0];
+  const job = sys.find(s => s.name === fsys), tasks = boarded();
   if (LIMS !== ws) loadLimits(LIMS = ws);
   $("new").hidden = !main.length;
   $("ws").innerHTML = ids.map(w => { const {title, icon} = spaces[w], n = waits(w).length;
@@ -263,40 +269,43 @@ function drawList() {
   // У скрипта — журнал запусков: был разговор — его строка, не было — чем кончилось.
   const rows = job ? job.runs.map(r => { const t = LIST.threads.find(t => t.id === r.thread);
     return [r.started, t ? row(t) : `<div class=run title="${esc(when(r.started))}"><span>${r.status === "error" ? "⚠ " : ""}${esc(r.text)}</span><span class=ago>${ago(r.started)}</span></div>`]; })
-    : LIST.threads.filter(t => t.agent === who && !scriptOf(t)).map(t => [t.updated_at, row(t)]);
+    : LIST.threads.filter(t => t.agent === chip && !scriptOf(t) && !tasks.has(t.id)).map(t => [t.updated_at, row(t)]);
   let last = "";
   $("list").innerHTML =
-    `<div class="box top"><button class="item${cur || MORE ? "" : " on"}" data-home><span class=nm>Статус</span>${n ? `<b class=cnt>${n}</b>` : ""}</button>` +
-    (MORE ? "<button class=item data-gear><span class=nm>Настройки воркспейса</span><span class=g>⚙</span></button>" : "") + "</div>" +
-    (MORE && main.length ? sec("agents", "Агенты", all.length + (busy ? ` · <i class=live title="работают сейчас">● ${busy}</i>` : ""), all.map(agentRow).join("")) : "") +
-    (MORE && sys.length ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join("")) : "") +
+    `<div class="box top"><button class="item${cur ? "" : " on"}" data-home><span class=nm>Доска</span>${n ? `<b class=cnt>${n}</b>` : ""}</button></div>` +
+    (main.length ? sec("agents", "Агенты", all.length + (busy ? ` · <i class=live title="работают сейчас">● ${busy}</i>` : ""), all.map(agentRow).join("")) : "") +
+    (sys.length ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join("")) : "") +
     `<div class="box chats">` +
     (rows.map(([ts, html]) => (day(ts) !== last ? `<div class=day>${last = day(ts)}</div>` : "") + html).join("")
-     || `<div class=none>${job ? "запусков" : "разговоров"} нет</div>`) + "</div>";
+     || `<div class=none>${job ? "запусков нет" : LIST.threads.some(t => t.agent === chip && tasks.has(t.id)) ? "все задачи на доске" : "разговоров нет"}</div>`) + "</div>";
   $("dname").textContent = spaces[ws]?.title || ws; $("tsys").hidden = !sys.length;
-  $("more").textContent = MORE ? "← К разговорам" : "⚙ Агенты и настройки"; $("files").hidden = !main.length;
+  $("files").hidden = !main.length;
   drawPick(); drawBoard();
 }
-// Экран «Статус» — окно без разговора: задачи (разговоры с ключом) и всё, что ждёт человека. Название и фразу даёт агент в итоге.
-function boardRow(x) {
-  if (!x.id) return `<button data-chip="${esc(x)}"><b>${esc(nick(x))}</b><span>${esc(LIST.defaults[x].error.slice(0, 120))}</span></button>`;
-  const old = Date.now() - new Date(x.updated_at) > 3 * 864e5;
-  return `<button data-id="${x.id}"><b>${esc(x.key ? x.title : nick(x.agent))}${x.key && !x.title.includes(x.key) ? ` <small>${esc(x.key)}</small>` : ""}</b>` +
-    `<span>${esc(x.note || (x.key ? "" : x.title))}</span><small${old ? " class=old" : ""} title="без движения">${state(x)}` +
-    `${asks(x) || x.status === "waiting" ? `<i data-done="${x.id}" title="больше не ждёт — убрать">✓</i>` : ""}</small></button>`;
+// Доска — окно без разговора. Колонка — статус, карточка — задача (разговор с ключом) и всё, что ждёт человека;
+// упавшее тоже у человека, первым. Дальше — по сроку. Название, фразу и срок даёт агент в итоге. Готовых — последние 10.
+const broken = x => !x.id || x.status === "error";
+function columns() {
+  const hot = waits(ws), mine = LIST.threads.filter(t => LIST.defaults[t.agent]?.workspace === ws && !hot.includes(t));
+  const order = x => broken(x) ? "" : x.due || "9", sort = xs => xs.sort((a, b) => order(a).localeCompare(order(b)));
+  return [["В работе", "--hue:150", sort(mine.filter(t => t.key && ["running", "queued"].includes(t.status)))],
+    ["Нужен ты", "--hue:85", sort(hot)], ["Ждёт других", "--hue:250", sort(mine.filter(t => t.status === "waiting"))],
+    ["Готово", "--c:0", mine.filter(t => t.key && t.status === "ok").slice(0, 10)]];
+}
+const boarded = () => new Set(columns().flatMap(c => c[2]).filter(t => t.key).map(t => t.id));
+function boardCard(x) {
+  const tag = (text, hot) => text ? `<i${hot ? " class=hot" : ""}>${esc(text)}</i>` : "";
+  if (!x.id) return `<button data-chip="${esc(x)}"><b>${esc(nick(x))}</b><span>${esc(LIST.defaults[x].error.slice(0, 120))}</span><small>${tag("не запускается", 1)}</small></button>`;
+  const due = x.status !== "ok" && x.due;
+  return `<button data-id="${x.id}"><b>${esc(x.title)}</b><span>${esc(x.note || "")}</span><small>${tag(broken(x) && "сломалось", 1)}${tag(x.pending > 0 && "⚑ нужно решение")}` +
+    `${tag(due && `до ${due.slice(8)}.${due.slice(5, 7)}`, due && new Date(due) - Date.now() < 3 * 864e5)}${tag(ticket(x))}<em>${esc(nick(x.agent))} · ${state(x)}</em>` +
+    `${asks(x) || x.status === "waiting" || (broken(x) && !x.pending) ? `<i data-done="${x.id}" title="в готовые">✓</i>` : ""}</small></button>`;
 }
 function drawBoard() {
   $("board").hidden = !!cur; $("logbox").hidden = !cur; $("form").hidden = !cur && !draft;
   if (cur || !LIST.workspaces) return;
   head();
-  const hot = waits(ws), mine = LIST.threads.filter(t => LIST.defaults[t.agent]?.workspace === ws && !hot.includes(t));
-  const you = x => x.pending > 0 || x.status === "need_human", open = $("board").querySelector("details")?.open;
-  const groups = [["Нужен ты", 85, hot.filter(you)], ["Сломалось", 25, hot.filter(x => !you(x))],
-    ["В работе", 150, mine.filter(t => t.key && ["running", "queued"].includes(t.status))],
-    ["Ждёт других", 250, mine.filter(t => t.status === "waiting")]].filter(g => g[2].length);
-  const ready = mine.filter(t => t.key && t.status === "ok" && day(t.updated_at) === "Сегодня");
-  $("board").innerHTML = (groups.map(([name, hue, xs]) => `<div style="--hue:${hue}"><b class=cap>${name}</b>${xs.map(boardRow).join("")}</div>`).join("") || "<p>✓ Всё в порядке</p>") +
-    (ready.length ? `<details style="--c:0"${open ? " open" : ""}><summary>Готово сегодня · ${ready.length}</summary>${ready.map(boardRow).join("")}</details>` : "");
+  $("board").innerHTML = columns().map(([name, hue, xs], i) => `<div style="${hue}"${i === 1 ? " class=you" : ""}><h4>${name}<span>${xs.length}</span></h4>${xs.map(boardCard).join("")}</div>`).join("");
 }
 $("board").onclick = e => {
   const d = e.target.closest("[data-done]"), r = e.target.closest("[data-id]"), c = e.target.closest("[data-chip]");
@@ -349,14 +358,13 @@ function addForm(kind) {
 }
 $("wsadd").onclick = () => addForm("ws");
 $("ws").onclick = e => { const b = e.target.closest("[data-ws]"); if (b) { setWs(b.dataset.ws); home(); } };
-$("more").onclick = () => { MORE = !MORE; drawList(); };
-$("files").onclick = () => { if (!MORE) select(team().find(isMain)); wsDrawer("files"); };  // чьи файлы — видно в шторке
+$("wsgear").onclick = () => wsDrawer("info");
+$("files").onclick = () => wsDrawer("files");  // файлы выбранного агента
 $("nav").onclick = async e => {
   const c = e.target.closest("[data-chip]"), r = e.target.closest("[data-id]"),
     y = e.target.closest("[data-sys]"), m = e.target.closest("[data-name]");
   if (e.target.closest("[data-add]")) return addForm("agent");
   if (e.target.closest("[data-home]")) return home();
-  if (e.target.closest("[data-gear]")) return wsDrawer("info");
   if (m) {
     const name = prompt("Имя разговора, пустое — придумать заново", LIST.threads.find(t => t.id === +m.dataset.name).title);
     if (name !== null) await api(`/api/threads/${m.dataset.name}/title`, {title: name}).catch(() => alert("не сохранилось"));
@@ -377,10 +385,9 @@ function select(agent, sys = null) {
   if (!same && shown() && dtab !== "info") tab(sys ? "sys" : dtab === "sys" ? "agent" : dtab);
 }
 $("pick").onchange = () => dtab === "sys" ? select(chip, $("pick").value) : select($("pick").value);
-// «Статус» — окно главного агента без разговора: разговор заводит первое сообщение.
+// Доска — окно главного агента без разговора: разговор заводит первое сообщение.
 function home() {
   const agent = team().find(isMain) || null;
-  MORE = false;
   enter(null, agent); select(agent || "");
   fillOpts({}, LIST.defaults?.[agent] || {});
   drawTasks([]);
@@ -393,7 +400,7 @@ function open(id) {  // разговор чужого воркспейса пе�
   if (a) select(a, scriptOf(t));
   enter(id, a || draft); drawList();
 }
-// Окно разговора с чистого листа: id null — «Статус». Недописанное остаётся у своего разговора.
+// Окно разговора с чистого листа: id null — доска. Недописанное остаётся у своего разговора.
 const TEXTS = {}, key = () => cur ?? draft;
 function enter(id, agent) {
   TEXTS[key()] = $("text").value;

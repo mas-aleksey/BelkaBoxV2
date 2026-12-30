@@ -152,8 +152,9 @@ async def get_session(tid: int) -> str | None:
 
 @DBOS.step()
 async def save(tid: int | None, name: str, thread: int, session: str | None, status: str,
-               error: str | None = None, key: str | None = None, note: str | None = None, title: str | None = None) -> int:
-    return await threads.save(tid, name, thread, session, status, error, key, note, title)
+               error: str | None = None, key: str | None = None, note: str | None = None, title: str | None = None,
+               due: str | None = None) -> int:
+    return await threads.save(tid, name, thread, session, status, error, key, note, title, due)
 
 
 @DBOS.step()
@@ -270,7 +271,7 @@ async def deliver(tid: int | None, name: str, r: dict, reply_to: int | None, qui
     DBOS работают как обычные функции. key итога закрепляет за разговором его задачу."""
     thread = await topic(name)
     tid = await save(tid, name, thread, r["session"], r["status"], r["message"] if r["status"] == "error" else None,
-                     r.get("key"), r.get("title"), r.get("task"))
+                     r.get("key"), r.get("title"), r.get("task"), r.get("due"))
     if r["message"] and not quiet and thread:
         await post(tid, name, thread, r["message"], reply_to)
     await cards(tid, name, thread, r)

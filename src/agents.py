@@ -42,7 +42,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -86,7 +86,7 @@ RESULT = (ASK + '{"status": "ok" | '
           'номер тикета, MR или отправитель первым, потом чем кончилось. tags — '
           'необязательные короткие метки итога для статистики, если промпт их задаёт. Если промпт задаёт ключ '
           'задачи разговора, добавь "key": новости preflight по этому ключу придут в этот разговор — и "task": название '
-          'задачи, 2-4 слова. title тогда — что с задачей сейчас, без номера: чего ждёт или чем кончилась; status — '
+          'задачи, 2-4 слова. title тогда — что с задачей сейчас, без номера: чего ждёт или чем кончилась; "due" — срок ГГГГ-ММ-ДД, если он есть; status — '
           '"waiting", если своё сделал и дальше ждёт других (ревью, ответ, доставка), ok — задача закончена.')
 
 
@@ -476,6 +476,13 @@ def forget(name: str, session: str | None) -> None:
         shutil.rmtree(p, ignore_errors=True)
 
 
+def iso(day) -> str | None:
+    try:
+        return str(date.fromisoformat(day))
+    except (TypeError, ValueError):
+        return None
+
+
 def parse(text: str) -> dict:
     """JSON-итог из последней строки ответа; нет его — весь текст как сообщение. Нет в нём message — текст над ним."""
     lines = text.strip().splitlines()
@@ -487,7 +494,7 @@ def parse(text: str) -> dict:
             tags = r.get("tags") if isinstance(r.get("tags"), list) else []
             task = {k: r[k].strip()[:100] for k in ("key", "task", "title") if isinstance(r.get(k), str) and r[k].strip()}
             return {"status": r["status"], "message": str(r["message"]), "summary": str(r.get("summary", "")),
-                    "tags": [str(t)[:40] for t in tags[:10]], **task}
+                    "tags": [str(t)[:40] for t in tags[:10]], "due": iso(r.get("due")), **task}
     except (ValueError, IndexError):
         pass
     return {"status": "ok", "message": text.strip() or "(пустой ответ)", "summary": ""}
@@ -709,7 +716,7 @@ async def agent_tasks(ctx: dict, args: dict) -> list:
     if target != ctx["agent"]:
         gateway.require(ctx, "agents", "can_ask", target)
         same_workspace(ctx, target)
-    return await actions.q("SELECT key, title AS task, note AS now, status, updated_at AS updated FROM threads "
+    return await actions.q("SELECT key, title AS task, note AS now, due, status, updated_at AS updated FROM threads "
                            "WHERE agent = %s AND key IS NOT NULL AND status <> 'ok' ORDER BY updated_at DESC", target)
 
 

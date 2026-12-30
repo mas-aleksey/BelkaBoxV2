@@ -147,17 +147,17 @@ async def titles():
 
     # Задача: ключ и фраза — в списке, имя из итога не затирает имя от человека. Ждущая видна и за пределами последних 200.
     await api("POST", f"/api/threads/{tid}/title", json={"title": "Моё"})
-    await threads.save(tid, "w", 0, None, "waiting", None, "K-1", "ждёт апрува", "Другое")
+    await threads.save(tid, "w", 0, None, "waiting", None, "K-1", "ждёт апрува", "Другое", "2030-01-15")
     await actions.q("UPDATE threads SET updated_at = now() - interval '99 days' WHERE id = %s", tid)
     await actions.q("INSERT INTO threads (agent, thread_id, status) SELECT 'a', 0, 'ok' FROM generate_series(1, 200)")
     row = lambda: next((t for t in tab.list["threads"] if t["id"] == tid), {})
-    await until(lambda: (row().get("status"), row().get("key"), row().get("note"), row().get("title")) == ("waiting", "K-1", "ждёт апрува", "Моё"))
+    await until(lambda: (row().get("status"), row().get("key"), row().get("note"), row().get("due"), row().get("title")) == ("waiting", "K-1", "ждёт апрува", "2030-01-15", "Моё"))
     await asyncio.sleep(1.5)
     assert row(), "ждущая задача пропала из списка"
     await actions.q("DELETE FROM threads WHERE session IS NULL AND error IS NULL")
 
-    # «✓» убирает из ждущих; удаление — вместе с журналом, но не с нерешённой карточкой.
-    for status in ("need_human", "waiting"):
+    # «✓» — в готовые; удаление — вместе с журналом, но не с нерешённой карточкой.
+    for status in ("need_human", "waiting", "error"):
         await threads.save(tid, "w", 0, None, status)
         await api("POST", f"/api/threads/{tid}/done", json={})
         assert (await threads.get(tid))["status"] == "ok"

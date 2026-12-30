@@ -329,15 +329,16 @@ print(pathlib.Path("/workspace/files/news").read_text())
     await news('{"K1": "d"}')
     await gate.asked.wait()
     await api("POST", "/api/send", json={"thread": k1, "text": "ок"})
-    ANSWERS.append('{"status": "waiting", "title": "ждёт апрува", "task": "Ссылка на оплату", "message": "", "summary": "", "key": " K4 "}')
+    ANSWERS.append('{"status": "waiting", "title": "ждёт апрува", "due": "2030-01-15", "task": "Ссылка на оплату", "message": "", "summary": "", "key": " K4 "}')
     new = (await api("POST", "/api/send", json={"agent": "par", "text": "возьми K4"}))["thread"]
     await until(lambda: threads.by_key("par", "K4"))
     assert await threads.by_key("par", "K4") == new and len(ASKED) == n + 2 and await flows.waiting() == {k1: ["ок"]}
-    # Ждёт других: статус, имя задачи и фраза — в разговоре; новый прогон фразу не стирает.
+    # Ждёт других: статус, имя задачи и фраза — в разговоре; новый прогон фразу и срок не стирает, новая фраза без срока — срока нет.
     await threads.save(new, "par", 0, None, "running")
     t = await threads.get(new)
-    assert (t["title"], t["note"]) == ("Ссылка на оплату", "ждёт апрува"), t
-    await threads.save(new, "par", 0, None, "waiting")
+    assert (t["title"], t["note"], str(t["due"])) == ("Ссылка на оплату", "ждёт апрува", "2030-01-15"), t
+    await threads.save(new, "par", 0, None, "waiting", note="влито")
+    assert (await threads.get(new))["due"] is None
     gate.go.set()
     await until(lambda: len(ASKED) == n + 3)
     await idle()
