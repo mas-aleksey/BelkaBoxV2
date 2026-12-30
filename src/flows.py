@@ -104,8 +104,10 @@ async def run(name: str, prompt: str | None, session: str | None, sender: str | 
     try:
         if event:
             prompt = f"{agents.NEWS}\n{prompt}"
+        if sender:
+            prompt = f"Задача от агента {sender}:\n{prompt}"
         if prompt is not None and session is None:  # новый разговор: без PROMPT.md агент без инструкций
-            who = f"Задача от агента {sender}:\n" if sender else "" if event else "Сообщение человека:\n"
+            who = "" if sender or event else "Сообщение человека:\n"
             prompt = f"{agents.load(name)['prompt']}\n\n{who}{prompt}"
         TASKS[wf] = asyncio.ensure_future(agents.run(name, prompt, session, opts=opts, begin=begin))
         r = await TASKS[wf]
@@ -251,10 +253,15 @@ async def turn(name: str, prompt: str | None, tid: int | None, reply_to: int | N
                      r.get("tags"))
 
 
+async def of_key(name: str, key: str) -> int:
+    """Разговор задачи; нет его — новый с этим ключом."""
+    return await by_key(name, key) or await save(None, name, 0, None, "ok", None, key)
+
+
 async def spread(name: str, events: dict[str, str]) -> None:
     """Новости preflight параллельного агента — каждая в разговор своего ключа, ключ без разговора и "" — в новый."""
     for key, text in events.items():
-        tid = key and await by_key(name, key) or await save(None, name, 0, None, "ok", None, key or None)
+        tid = await (of_key(name, key) if key else save(None, name, 0, None, "ok"))
         await enqueue(name, text, tid, event=True)
 
 

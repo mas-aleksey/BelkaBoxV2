@@ -4,14 +4,16 @@ import asyncio
 import json
 
 import box
-from box import BOXES, MADE, REFUSE, Tab, api, until, write
+from box import BOXES, MADE, REFUSE, Tab, agent, api, tool, until, write
 
 import agents
+import gateway
 import live
 import threads
 
 MAIN = "main: {limits: {timeout_sec: %d}}\n"
 write("w/workspace.yaml", MAIN % 60)
+agent("w", "mail")
 
 ASKED: list[dict] = []
 GATES: dict[str, asyncio.Event] = {}  # текст → ответ ждёт, пока тест не откроет
@@ -96,12 +98,16 @@ async def queue(tid, tab):
         await asked("долго")
         await send("раз", tid)
         await send("два", tid)
+        last = gate("два")
         await until(lambda: tab.meta["queued"] == ["раз", "два"] and tab.meta["thread"]["status"] == "running")
         assert len(ASKED) == 1
         if stopped:
             assert [await api("POST", f"/api/threads/{tid}/stop") for _ in range(2)] == [{"ok": True}, {"ok": False}]
         else:
             g.set()
+        await asked("два")
+        assert (await threads.get(tid))["status"] == "running"  # и ход из очереди виден как работа
+        last.set()
         await settled(tid)
         assert [r["text"] for r in ASKED] == ["долго", "раз", "два"], ASKED
         g.set()
@@ -182,6 +188,24 @@ async def background(tid, tab):
     assert len([r for r in ASKED if r["text"] == "задача закончилась"]) == n
 
 
+async def task():
+    # Главный завёл в разговоре задачу: человеку — текст ответа, а не JSON; дальше о состоянии спрашивает коробка.
+    REPLY["подай заявку"] = ['Подал.\n{"status": "waiting", "key": "заявка", "task": "Заявка", "title": "ждёт ответа до 15.01"}']
+    tid = await send("подай заявку")
+    t = await settled(tid, "waiting")
+    assert (t["key"], t["title"], t["note"]) == ("заявка", "Заявка", "ждёт ответа до 15.01"), t
+    tab = Tab(tid)
+    await until(lambda: tab.feed and tab.feed[-1]["text"] == "Подал.")
+    # Письмо от другого агента — в тот же разговор.
+    token = gateway.issue("mail", {"agents": {"can_ask": ["w"]}})
+    assert not (await tool(token, "dispatch_agent", agent="w", task="пришёл ответ", key="заявка"))[0]
+    gateway.revoke(token)
+    r = await until(lambda: next((r for r in ASKED if "пришёл ответ" in r["text"]), None))
+    await settled(tid)
+    assert r["text"] == "Задача от агента mail:\nпришёл ответ" + live.TASK, r["text"]
+    await until(lambda: any(x["text"] == "Задача от агента mail:\nпришёл ответ" for x in tab.feed))
+
+
 async def room(tid):
     # Памяти в контейнере мало или процессов слишком много — засыпает самый давний, запасной остаётся.
     t2 = await talk("второй")
@@ -259,6 +283,7 @@ async def test():
     await sleeping(tid)
     await background(tid, tab)
     await room(tid)
+    await task()
     await broken(tid)
 
 box.run(test)

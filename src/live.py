@@ -35,6 +35,9 @@ IDLE_TTL = 900  # с тишины в разговоре до сна его пр�
 MAX_LIVE = 12  # процессов на агента, с запасным
 KEEP_MB = 2048  # память keep-контейнера: процессы разговоров, git и тесты агента
 SPARE_MB = 400  # свободной памяти нужно под новый процесс
+# Разговор с ключом — задача: в каждом ходе агент называет её состояние; человеку — текст над JSON.
+TASK = agents.ASK + ('{"status": "need_human" | "waiting" | "ok", "title": "что с задачей сейчас: чего ждёт и до какого числа"}. '
+                     'need_human — ждёт человека, waiting — ждёт других, ok — задача закончена.')
 POOL: dict[str, list["Chat"]] = {}
 DRAFTS: dict[int, str] = {}  # разговор → текст ответа, который ещё пишется
 HINTS: dict[int, str] = {}  # разговор → вероятная следующая реплика человека, от claude
@@ -134,9 +137,8 @@ class Chat:
                 self._arm()
             self.turns[0]["started"] = True
             HINTS.pop(self.tid, None)
-            if own or e["session_id"] != self.session:
-                self.session = e["session_id"]  # панель находит журнал сессии по threads.session
-                await threads.save(self.tid, self.agent, 0, self.session, "running")
+            self.session = e["session_id"]  # панель находит журнал сессии по threads.session
+            await threads.save(self.tid, self.agent, 0, self.session, "running")
         elif e["type"] == "system" and e.get("subtype") == "background_tasks_changed":  # всегда полный список
             self.tasks = e["tasks"]
         elif e["type"] == "stream_event" and self.tid:
@@ -258,6 +260,8 @@ async def send(agent: str, text: str, tid: int | None = None, reply_to: int | No
         chat.fresh = False
         if a["prompt"]:  # у главного его нет: инструкции — CLAUDE.md
             text = f"{a['prompt']}\n\nСообщение человека:\n{text}"
+    if t and t["key"]:
+        text += TASK
     await threads.save(tid, agent, 0, None, "running")
     turn = {"text": text, "shown": shown, "reply_to": reply_to, "quiet": quiet, "opts": opts or {}, "t": time.monotonic()}
     chat.turns.append(turn)

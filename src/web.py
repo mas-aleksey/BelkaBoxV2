@@ -42,7 +42,6 @@ DUMPS = partial(json.dumps, default=str)  # даты
 EDITABLE = ("subject", "body")  # to и account не правятся: send_to проверен при предложении
 
 
-ASK = agents.RESULT[:agents.RESULT.index("{")]  # начало хвоста: слова дальше меняются, старые сессии остаются
 MARK = re.compile(r"\n\n(?:Сообщение человека|Задача от агента [^\n]+):\n")  # preflight — тоже расписание
 TITLES: dict[str, str] = {}  # session → заголовок строки списка; первое сообщение не меняется
 
@@ -86,7 +85,7 @@ def items(d: dict) -> list[dict]:
         if text.strip() and (x := service(d, text.strip())):
             return [x] if x["text"] else []
     if d.get("type") == "user" and isinstance(c, str):
-        return [{"role": "user", "text": c.partition(ASK)[0].partition(actions.TOLD)[0], "ts": ts}]
+        return [{"role": "user", "text": c.partition(agents.ASK)[0].partition(actions.TOLD)[0], "ts": ts}]
     if d.get("type") == "user" and isinstance(c, list):  # результат вписывается в свой шаг по id
         return [{**(transcript._out(b) or {"text": "", "err": False}), "role": "result", "id": b.get("tool_use_id"),
                  "ts": ts, "diff": not b.get("is_error") and transcript._diff(d.get("toolUseResult")) or None}

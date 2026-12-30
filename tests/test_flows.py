@@ -261,6 +261,21 @@ async def delegation():
     # Главный работает во всей папке воркспейса, скилл коробки — только у него.
     assert main["cwd"] == "/workspace" and main["env"]["CLAUDE_CONFIG_DIR"] == "/workspace/staff/claude"
     assert flag(main, "--add-dir") == "/opt/box" and "--append-system-prompt" not in main["argv"]
+    # С ключом — в разговор задачи: нет его — заводится, есть — продолжается, и видно, от кого текст.
+    token = gateway.issue("job", {"agents": {"can_ask": ["echo", "w"]}})
+    for text in ("письмо 1", "письмо 2"):
+        ANSWERS.append('{"status": "waiting", "title": "ждёт ответа", "task": "Заявка", "message": "", "key": "Z1"}')
+        assert not (await tool(token, "dispatch_agent", agent="echo", task=text, key=" Z1 "))[0]
+        await until(lambda: ASKED[-1]["text"].partition("\n\nПоследней")[0].endswith(text))
+        await idle()
+    tid = await threads.by_key("echo", "Z1")
+    assert flag(ASKED[-1], "--resume") == (await threads.get(tid))["session"] and ASKED[-1]["text"].startswith("Задача от агента job:\nписьмо 2")
+    err, out = await tool(token, "agent_tasks", agent="echo")
+    assert not err and [(t["key"], t["task"], t["now"], t["status"]) for t in json.loads(out)] == [("Z1", "Заявка", "ждёт ответа", "waiting")], out
+    await threads.save(tid, "echo", 0, None, "ok")
+    assert json.loads((await tool(token, "agent_tasks", agent="echo"))[1]) == []
+    assert (await tool(token, "agent_tasks", agent="stranger"))[0]
+    gateway.revoke(token)
     # Агенту без права инструмент не виден и не отвечает.
     token = gateway.issue("echo", agents.perms_of(agents.load("echo")))
     assert (await tool(token, "ws_runs"))[0] and (await tool(token, "dispatch_agent", agent="job", task="x"))[0]
@@ -341,9 +356,11 @@ print(pathlib.Path("/workspace/files/news").read_text())
     assert await api("POST", f"/api/threads/{k2}/stop") == {"ok": True}
     await idle()
 
-    # Ключ — у последнего назвавшего.
+    # Ключ — у последнего назвавшего; прежний разговор больше никого не ждёт.
+    await threads.save(k1, "par", 0, None, "need_human")
     await threads.save(k2, "par", 0, None, "ok", None, "K1")
-    assert await threads.by_key("par", "K1") == k2 and (await threads.get(k1))["key"] is None
+    t = await threads.get(k1)
+    assert await threads.by_key("par", "K1") == k2 and (t["key"], t["status"]) == (None, "ok"), t
     write("w/workspace/staff/agents/par/agent.yaml", "parallel: 0\n")
     try:
         agents.load("par")

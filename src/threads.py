@@ -47,8 +47,9 @@ async def save(tid: int | None, agent: str, thread: int, session: str | None, st
                error: str | None = None, key: str | None = None,
                note: str | None = None, title: str | None = None) -> int:
     """error — текст ошибки хода; любой следующий save его стирает. key переходит к этому разговору; title — только в пустое."""
-    if key:
-        await q("UPDATE threads SET key = NULL WHERE agent = %s AND key = %s AND id <> %s", agent, key, tid or 0)
+    if key:  # прежний разговор задачи больше никого не ждёт
+        await q("UPDATE threads SET key = NULL, status = CASE WHEN status = 'running' THEN status ELSE 'ok' END "
+                "WHERE agent = %s AND key = %s AND id <> %s", agent, key, tid or 0)
     if tid:
         await q("UPDATE threads SET session = coalesce(%s, session), status = %s, error = %s, updated_at = now(), "
                 "thread_id = CASE WHEN thread_id = 0 THEN %s ELSE thread_id END, key = coalesce(%s, key), "

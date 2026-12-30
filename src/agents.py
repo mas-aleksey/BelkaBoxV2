@@ -78,7 +78,8 @@ LATIN = str.maketrans(dict(zip("абвгдеёжзийклмнопрстуфхц
                                "a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch  y  e yu ya".split(" "))))
 NEWS = "Новое по проверке preflight:"
 # Последней строкой ответа агент отдаёт итог; инструкция дописывается к любому PROMPT.md.
-RESULT = ('\n\nПоследней строкой ответа выведи JSON одной строкой: {"status": "ok" | '
+ASK = "\n\nПоследней строкой ответа выведи JSON одной строкой: "  # отсюда панель прячет хвост, и в старых сессиях
+RESULT = (ASK + '{"status": "ok" | '
           '"need_human" | "error", "title": "предмет и итог, до 40 знаков", "message": "текст для пользователя, пустая строка — писать нечего", "summary": '
           '"что проверено и сделано", "tags": ["метка"]}. need_human — только если без ответа '
           'человека работу не закончить; сделал и предлагаешь продолжить — ok. title — имя разговора в списке: '
@@ -476,10 +477,12 @@ def forget(name: str, session: str | None) -> None:
 
 
 def parse(text: str) -> dict:
-    """JSON-итог из последней строки ответа; нет его — весь текст как сообщение."""
+    """JSON-итог из последней строки ответа; нет его — весь текст как сообщение. Нет в нём message — текст над ним."""
     lines = text.strip().splitlines()
     try:
         r = json.loads(lines[-1])
+        if isinstance(r, dict) and "title" in r:
+            r.setdefault("message", "\n".join(lines[:-1]).strip())
         if isinstance(r, dict) and isinstance(r.get("message"), str) and r.get("status") in ("ok", "need_human", "waiting", "error"):
             tags = r.get("tags") if isinstance(r.get("tags"), list) else []
             task = {k: r[k].strip()[:100] for k in ("key", "task", "title") if isinstance(r.get(k), str) and r[k].strip()}
@@ -675,10 +678,12 @@ def same_workspace(ctx: dict, target: str) -> None:
 
 @gateway.tool("agents", "Передать задачу другому агенту: он отработает её отдельным прогоном в своей теме, "
               "ответа не жди. Письмо передавай координатами (account, folder, uidvalidity, uid) и "
-              "одной фразой, что с ним сделать: оригинал он прочитает сам.",
-              {"agent": {"type": "string"}, "task": {"type": "string"}})
+              "одной фразой, что с ним сделать: оригинал он прочитает сам. key — ключ его задачи "
+              "(agent_tasks): продолжить её разговор; нет такой — новая с этим ключом.",
+              {"agent": {"type": "string"}, "task": {"type": "string"}, "key": {"type": "string"}})
 async def dispatch_agent(ctx: dict, args: dict) -> dict:
-    import flows  # flows импортирует agents
+    import flows  # flows и live импортируют agents
+    import live
 
     target, task = str(args.get("agent", "")), str(args.get("task", "")).strip()
     gateway.require(ctx, "agents", "can_ask", target)
@@ -686,8 +691,26 @@ async def dispatch_agent(ctx: dict, args: dict) -> dict:
     # ponytail: петлю A→B→A держит только can_ask
     if target == ctx["agent"] or target not in names() or not task:
         raise ValueError(f"нельзя передать {target!r}: свой агент, нет такого или пустая задача")
-    await flows.enqueue(target, task, sender=ctx["agent"])
+    key = str(args.get("key") or "").strip()[:100]
+    tid = await flows.of_key(target, key) if key else None
+    if live.is_chat(load(target)):
+        await live.send(target, f"Задача от агента {ctx['agent']}:\n{task}", tid)
+    else:
+        await flows.enqueue(target, task, tid, sender=ctx["agent"])
     return {"queued": target}
+
+
+@gateway.tool("agents", "Незаконченные задачи агента: ключ, название, что с ней сейчас, статус, когда менялась.",
+              {"agent": {"type": "string"}})
+async def agent_tasks(ctx: dict, args: dict) -> list:
+    import actions
+
+    target = str(args.get("agent", ""))
+    if target != ctx["agent"]:
+        gateway.require(ctx, "agents", "can_ask", target)
+        same_workspace(ctx, target)
+    return await actions.q("SELECT key, title AS task, note AS now, status, updated_at AS updated FROM threads "
+                           "WHERE agent = %s AND key IS NOT NULL AND status <> 'ok' ORDER BY updated_at DESC", target)
 
 
 def deny(ctx: dict, msg: str):

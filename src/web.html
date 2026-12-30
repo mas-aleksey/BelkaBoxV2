@@ -64,7 +64,7 @@
   #fmenu div { padding: 8px 14px; font-size: 11px; opacity: .6; overflow-wrap: anywhere }
   #fmenu button, #fmenu a { display: block; box-sizing: border-box; width: 100%; color: inherit; text-decoration: none; padding: 11px 14px; border: 0; border-top: 1px solid #8883; border-radius: 0; background: none; text-align: left }
   #fmenu [data-op=rm] { color: #e55 }
-  /* Две колонки: список 20%, разговор — остальное; карточка воркспейса справа, по ⚙ или полоске. */
+  /* Две колонки: список 20%, разговор — остальное; карточка справа, по ⚙ или полоске. */
   aside#nav { width: 20%; min-width: 260px }
   #wsbar { display: flex; gap: 4px; align-items: flex-start; margin: 8px 8px 0 }
   #ws { flex: 1; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px }
@@ -73,19 +73,18 @@
   #ws .on b { border-color: #2e9e4a; background: #2e9e4a33 }
   #ws span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   #ws .cnt { position: absolute; top: -4px; right: -2px; font-style: normal }
-  #wsside { display: grid; gap: 4px }
-  #wsbar #wsside button { width: 30px; height: 30px; border: 1px solid #8886; border-radius: 6px; font-size: 15px }
-  #wsbar #wsside #wsgear { font-size: 21px; line-height: 1 }
+  #wsbar #wsadd { width: 30px; height: 30px; border: 1px solid #8886; border-radius: 6px; font-size: 15px }
+  #foot { display: flex; border-top: 1px solid #8884 } #foot button { padding: 10px 14px; border: 0; border-radius: 0 } #more { flex: 1; text-align: left }
   #dbody textarea { display: block; width: 100%; height: 240px; margin: 4px 0; padding: 4px 6px; font: 12px ui-monospace, monospace;
     color: inherit; background: none; border: 1px solid #8884; border-radius: 4px; box-sizing: border-box }
   /* Блоки списка: у каждого свой оттенок, полоса слева и заливка; разговоры серые. */
   #list .box { margin-bottom: 8px; border-left: 4px solid oklch(0.62 var(--c, .17) var(--hue, 0)); background: oklch(0.62 var(--c, .17) var(--hue, 0) / .12) }
   #list .box button { border-radius: 0 }
-  #list .agents { --hue: 250 } #list .sys { --hue: 310 } #list .chats, #list .home { --c: 0 }
+  #list .agents { --hue: 250 } #list .sys { --hue: 310 } #list .chats, #list .top { --c: 0 }
   #list .sec, #list .day { display: flex; gap: 6px; align-items: center; padding: 7px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; border-bottom: 1px solid #8884; background: oklch(0.62 var(--c, .17) var(--hue, 0) / .16) }
   #list .day { padding-block: 2px }
   #list .sec span { flex: 1 }
-  #list .sec [data-add] { margin: -7px -10px -7px 0; padding: 4px 12px; font-size: 16px }
+  #list .sec [data-add] { width: auto; margin: -7px -10px -7px 0; padding: 4px 12px; font-size: 16px }
   #list .item { display: flex; gap: 8px; align-items: center; padding: 6px 10px 6px 18px }
   #list .item.on { background: #8883 }
   .item .nm { flex: 1 }
@@ -147,7 +146,9 @@
 </head>
 <body>
 <div id="top">
-<aside id="nav"><div id="wsbar"><div id="ws"></div><div id="wsside"><button id="wsadd" title="новый воркспейс">＋</button><button id="wsgear" title="воркспейс: границы, инструкции, файлы">⚙</button></div></div><button id="new" hidden>+ Новый разговор</button><div id="list"></div></aside>
+<aside id="nav"><div id="wsbar"><div id="ws"></div><button id="wsadd" title="новый воркспейс">＋</button></div><button id="new" hidden>+ Новый разговор</button><div id="list"></div>
+  <div id="foot"><button id="more"></button><button id="files">Файлы</button></div>
+  <details id="lims"><summary title="занято за 5 часов · за неделю">Лимиты<span id="limsum"></span></summary><div id="wslim"></div></details></aside>
 <button id="fold" title="список разговоров" aria-label="скрыть или показать список разговоров"></button>
 <div id="panes">
   <section id="win" style="--w:60;--h:24">
@@ -172,8 +173,7 @@
 <aside class="files" id="drawer"><div class="row"><button id="dclose" title="назад" aria-label="назад">←</button><b id="dname"></b></div>
   <div class="row" id="frow"><button data-tab="info">Воркспейс</button><button data-tab="agent" id="tagent">Агенты</button><button data-tab="sys" id="tsys">Скрипты</button></div>
   <div class="row" id="prow"><select id="pick" aria-label="агент или скрипт"></select><button data-tab="agent">Обзор</button><button data-tab="files">Файлы</button></div>
-  <div id="dbody"></div><div id="tree"></div>
-  <details id="lims"><summary title="занято за 5 часов · за неделю">Лимиты<span id="limsum"></span></summary><div id="wslim"></div></details></aside>
+  <div id="dbody"></div><div id="tree"></div></aside>
 </div>
 <div id="fmenu" popover></div>
 <dialog id="view"><div id="vbar"><button id="vclose" title="назад" aria-label="назад">←</button><b id="vname"></b>
@@ -189,7 +189,7 @@ const ago = ts => { const s = (Date.now() - new Date(ts)) / 1000;
   return s < 60 ? "сейчас" : s < 3600 ? `${s / 60 | 0}м` : s < 86400 ? `${s / 3600 | 0}ч` : `${s / 86400 | 0}д`; };
 const narrow = () => innerWidth <= 700;
 
-// Левый список сворачивается (на телефоне это экран списка), карточка справа закрыта, пока не нажали ⚙.
+// Левый список сворачивается (на телефоне это экран списка), карточка справа закрыта, пока не открыли.
 const store = (k, d) => JSON.parse(localStorage.getItem(k) ?? JSON.stringify(d));
 const seen = store("seen", {});  // отметка «готово, не видел»: updated_at, при котором разговор открывали
 let first = !localStorage.getItem("seen");
@@ -199,7 +199,7 @@ let ws = new URLSearchParams(location.search).get("ws") || store("ws", ""), chip
 document.body.classList.toggle("folded", narrow() ? !!cur : store("folded", false));
 document.body.classList.add("rfolded");
 $("fold").onclick = () => localStorage.setItem("folded", document.body.classList.toggle("folded"));
-$("back").onclick = () => { home(); document.body.classList.remove("folded"); };
+$("back").onclick = () => { if (!MORE) home(); document.body.classList.remove("folded"); };
 
 const day = ts => { const d = new Date(ts), t = new Date(); t.setHours(0, 0, 0, 0);
   const n = Math.round((t - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
@@ -214,15 +214,13 @@ const row = t => `<button data-id="${t.id}" class="${t.id === cur ? "open" : ""}
   `${t.pending > 0 ? "⚑ " : t.status === "need_human" ? "❓ " : t.status === "error" ? "⚠ " : ""}` +
   `${esc(label(t).length > 42 ? label(t).slice(0, 42) + "…" : label(t))}</span></button>`;
 
-// Сверху «Статус» и два раскрывающихся списка: агенты, скрипты расписания; ниже — разговоры
+// Сверху «Статус», ниже — разговоры главного. По кнопке внизу (MORE) — настройки, агенты, скрипты расписания и разговоры
 // выбранного агента (chip). Выбран всегда кто-то один, по умолчанию главный: он первый в списке.
-const OPEN = store("open", {});
+let MORE = false;
 const unread = t => seen[t.id] !== t.updated_at;
 const daily = c => { const m = /^(\d+) (\d+) \* \* \*$/.exec(c); return m && `ежедневно в ${m[2].padStart(2, "0")}:${m[1].padStart(2, "0")}`; };
-function sec(key, title, n, body, folded = "") {
-  return `<div class="box ${key}"><button class=sec data-sec=${key}>${OPEN[key] ? "▾" : "▸"} <span>${title} · ${n}</span>` +
-    `${key === "agents" ? "<b data-add title='новый агент'>＋</b>" : ""}</button>${OPEN[key] ? body : folded}</div>`;
-}
+const sec = (key, title, n, body) => `<div class="box ${key}"><div class=sec><span>${title} · ${n}</span>` +
+  `${key === "agents" ? "<button data-add title='новый агент'>＋</button>" : ""}</div>${body}</div>`;
 const isMain = a => LIST.defaults[a].chat;
 const scripts = () => SYS.filter(s => s.workspace === ws);
 const scriptOf = t => SYS.find(s => s.runs.some(r => r.thread === t.id))?.name || null;  // разговор завёл скрипт — он в его списке, не у главного
@@ -250,8 +248,10 @@ function drawList() {
   const all = team(), main = all.filter(isMain);
   if (!cur && draft !== (main[0] || null)) return home();  // первая загрузка
   if (LIST.agents.length && !all.includes(chip)) chip = main[0] || "";
-  const sys = scripts(), job = sys.find(s => s.name === fsys);
-  if (!job) fsys = null;
+  const sys = scripts();
+  if (!sys.some(s => s.name === fsys)) fsys = null;
+  const job = MORE && sys.find(s => s.name === fsys), who = MORE ? chip : main[0];
+  if (LIMS !== ws) loadLimits(LIMS = ws);
   $("new").hidden = !main.length;
   $("ws").innerHTML = ids.map(w => { const {title, icon} = spaces[w], n = waits(w).length;
     return `<button data-ws="${esc(w)}"${w === ws ? " class=on" : ""} title="${esc(title)}"><b>${esc(icon)}</b><span>${esc(title)}</span>${n ? `<i class=cnt>${n}</i>` : ""}</button>`; }).join("");
@@ -263,17 +263,18 @@ function drawList() {
   // У скрипта — журнал запусков: был разговор — его строка, не было — чем кончилось.
   const rows = job ? job.runs.map(r => { const t = LIST.threads.find(t => t.id === r.thread);
     return [r.started, t ? row(t) : `<div class=run title="${esc(when(r.started))}"><span>${r.status === "error" ? "⚠ " : ""}${esc(r.text)}</span><span class=ago>${ago(r.started)}</span></div>`]; })
-    : LIST.threads.filter(t => t.agent === chip && !scriptOf(t)).map(t => [t.updated_at, row(t)]);
+    : LIST.threads.filter(t => t.agent === who && !scriptOf(t)).map(t => [t.updated_at, row(t)]);
   let last = "";
   $("list").innerHTML =
-    `<div class="box home"><button class="item${cur ? "" : " on"}" data-home><span class=nm>Статус</span>${n ? `<b class=cnt>${n}</b>` : ""}</button></div>` +
-    (main.length ? sec("agents", "Агенты", all.length + (busy ? ` · <i class=live title="работают сейчас">● ${busy}</i>` : ""), all.map(agentRow).join(""),
-      all.filter(a => isMain(a) || a === chip).map(agentRow).join("")) : "") +
-    (sys.length ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join(""), job ? sysRow(job) : "") : "") +
+    `<div class="box top"><button class="item${cur || MORE ? "" : " on"}" data-home><span class=nm>Статус</span>${n ? `<b class=cnt>${n}</b>` : ""}</button>` +
+    (MORE ? "<button class=item data-gear><span class=nm>Настройки воркспейса</span><span class=g>⚙</span></button>" : "") + "</div>" +
+    (MORE && main.length ? sec("agents", "Агенты", all.length + (busy ? ` · <i class=live title="работают сейчас">● ${busy}</i>` : ""), all.map(agentRow).join("")) : "") +
+    (MORE && sys.length ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join("")) : "") +
     `<div class="box chats">` +
     (rows.map(([ts, html]) => (day(ts) !== last ? `<div class=day>${last = day(ts)}</div>` : "") + html).join("")
      || `<div class=none>${job ? "запусков" : "разговоров"} нет</div>`) + "</div>";
   $("dname").textContent = spaces[ws]?.title || ws; $("tsys").hidden = !sys.length;
+  $("more").textContent = MORE ? "← К разговорам" : "⚙ Агенты и настройки"; $("files").hidden = !main.length;
   drawPick(); drawBoard();
 }
 // Экран «Статус» — окно без разговора: задачи (разговоры с ключом) и всё, что ждёт человека. Название и фразу даёт агент в итоге.
@@ -348,23 +349,24 @@ function addForm(kind) {
 }
 $("wsadd").onclick = () => addForm("ws");
 $("ws").onclick = e => { const b = e.target.closest("[data-ws]"); if (b) { setWs(b.dataset.ws); home(); } };
-$("wsgear").onclick = () => wsDrawer("info");
+$("more").onclick = () => { MORE = !MORE; drawList(); };
+$("files").onclick = () => { if (!MORE) select(team().find(isMain)); wsDrawer("files"); };  // чьи файлы — видно в шторке
 $("nav").onclick = async e => {
   const c = e.target.closest("[data-chip]"), r = e.target.closest("[data-id]"),
-    k = e.target.closest("[data-sec]"), y = e.target.closest("[data-sys]"), m = e.target.closest("[data-name]");
+    y = e.target.closest("[data-sys]"), m = e.target.closest("[data-name]");
   if (e.target.closest("[data-add]")) return addForm("agent");
   if (e.target.closest("[data-home]")) return home();
+  if (e.target.closest("[data-gear]")) return wsDrawer("info");
   if (m) {
     const name = prompt("Имя разговора, пустое — придумать заново", LIST.threads.find(t => t.id === +m.dataset.name).title);
     if (name !== null) await api(`/api/threads/${m.dataset.name}/title`, {title: name}).catch(() => alert("не сохранилось"));
     return;
   }
-  if (k) { OPEN[k.dataset.sec] = !OPEN[k.dataset.sec]; localStorage.setItem("open", JSON.stringify(OPEN)); drawList(); }
-  else if (r) open(+r.dataset.id);
+  if (r) open(+r.dataset.id);
   else if (c || y) {
     if (c) select(c.dataset.chip); else select(chip, y.dataset.sys);
     if (e.target.closest(".g")) wsDrawer(c ? "agent" : "sys");
-    else if (narrow()) $("list").querySelector(".item.on:not([data-home])").scrollIntoView({behavior: "smooth"});  // разговоры — ниже
+    else if (narrow()) $("list").querySelector(".item.on").scrollIntoView({behavior: "smooth"});  // разговоры — ниже
   }
 };
 // Выбранный агент или скрипт один на список слева и карточку.
@@ -378,6 +380,7 @@ $("pick").onchange = () => dtab === "sys" ? select(chip, $("pick").value) : sele
 // «Статус» — окно главного агента без разговора: разговор заводит первое сообщение.
 function home() {
   const agent = team().find(isMain) || null;
+  MORE = false;
   enter(null, agent); select(agent || "");
   fillOpts({}, LIST.defaults?.[agent] || {});
   drawTasks([]);
@@ -448,10 +451,9 @@ function connect() {
 
 const when = ts => ts ? new Date(ts).toLocaleString("ru", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"}) : "—";
 const dur = r => { const s = (new Date(r.finished) - new Date(r.started)) / 1000 | 0; return s < 60 ? `${s}с` : `${s / 60 | 0}м ${s % 60}с`; };
-// Шторка: одна карточка на воркспейс, вкладки — он сам, агенты (обзор и файлы выбранного), скрипты; лимиты внизу всегда.
+// Шторка: одна карточка на воркспейс, вкладки — он сам, агенты (обзор и файлы выбранного), скрипты.
 function wsDrawer(t = dtab) {
   document.body.classList.remove("rfolded"); sessionStorage.setItem("ropen", 1);  // перезагрузка откроет снова
-  $("limsum").textContent = $("wslim").textContent = "…"; loadLimits(ws);
   tab(t);
 }
 // Имя семейства (opus) — самая новая модель каталога, как agents.latest.
@@ -511,7 +513,9 @@ const soon = ts => {  // ближайшее время словами: «в 01:0
   return (days === 0 ? "" : days === 1 ? "завтра " : d.toLocaleDateString("ru", {day: "numeric", month: "long"}) + " ") +
     "в " + d.toLocaleTimeString("ru", {hour: "2-digit", minute: "2-digit"});
 };
-// Лимиты подписок воркспейса: запрос к модели идёт отдельно, карточка не ждёт его.
+// Лимиты подписок воркспейса, строка под списком: смена воркспейса и возврат в окно; сервер помнит ответ 5 минут.
+let LIMS = null;
+addEventListener("focus", () => loadLimits(ws));
 async function loadLimits(w) {
   const r = await fetch(`/api/workspaces/${w}/limits`).then(r => r.json()).catch(e => ({error: String(e)})), l = r.limits;
   if (w !== ws) return;
