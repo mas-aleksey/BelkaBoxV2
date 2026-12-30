@@ -55,6 +55,13 @@ async def pull() -> None:
             log.warning("%s", e)
 
 
+async def puller() -> None:
+    """Живые процессы разговоров держат клон открытым часами: чужие пуши — раз в пять минут."""
+    while (ROOT / ".git").exists():
+        await pull()
+        await asyncio.sleep(300)
+
+
 @gateway.tool("notes", "Записать файл в personal/ целиком: путь от корня клона, полный текст, что изменено. "
               "Сразу коммит и пуш. Ошибка конфликта — перечитай файл и запиши снова.",
               {"path": {"type": "string"}, "content": {"type": "string"}, "message": {"type": "string"}})

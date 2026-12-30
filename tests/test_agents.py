@@ -82,8 +82,8 @@ def config():
 def main_agent():
     write("t/workspace.yaml", "main: [boss]")
     fails("main — поля agent.yaml", agents.workspace, "t")
-    write("t/workspace.yaml", 'main: {trigger: {cron: "0 9 * * *"}}')
-    fails("trigger у главного нет", agents.load, "t")
+    write("t/workspace.yaml", 'main: {trigger: {mail: [gmail]}}')
+    fails("trigger.mail у главного нет", agents.load, "t")
     # Главный — сам воркспейс: имя = id, настройки — main:, история — staff/claude.
     write("adm/workspace.yaml", "access: other\nadmin: true\nmain: {permissions: {mail: {accounts: [mailru]}}}")
     q = agents.load("adm")

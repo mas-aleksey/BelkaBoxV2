@@ -201,7 +201,8 @@ def workspace(ws: str) -> dict:
         icon: 🏠                      # эмодзи или 1–3 буквы на кнопке в панели; нет — первая буква title
         main: {model: sonnet, permissions: {agents: {can_ask: ["*"]}}}
                                       # главный агент — поля agent.yaml; нет ключа — главного нет.
-                                      # Чат воркспейса, живые процессы в keep-<ws>, limits.memory_mb — на процесс
+                                      # Чат воркспейса, живые процессы в keep-<ws>, limits.memory_mb — на процесс.
+                                      # trigger: {cron: "0 8 * * *"} — разбор дня: сам записывает важное, см. daily.py
         admin: true                   # только у ассистента: его главному — личка бота. Есть claude в образе
                                       # коробки — он resident: работает рядом с оркестратором, без границ, см. RESIDENT
         access: work                  # доступ к модели ACCESS_WORK_* из .env коробки, см. access();
@@ -262,8 +263,8 @@ def load(name: str) -> dict:
         state, prompt = inside(ws, staff(ws) / "states" / name), text(ws, home / "PROMPT.md")
     if not isinstance(cfg, dict):
         raise ValueError(f"{src}: словарь полей")
-    if main and "trigger" in cfg:  # промпта у главного нет: по расписанию ему нечего делать
-        raise ValueError(f"{src}: trigger у главного нет, расписание — у фоновых агентов")
+    if main and "mail" in (cfg.get("trigger") or {}):  # промпта у главного нет, по расписанию — разбор дня, daily.py
+        raise ValueError(f"{src}: trigger.mail у главного нет, письма — у фоновых агентов")
     for k in ("access", "main", "admin", "resident", "network"):
         if k in cfg:
             raise ValueError(f"{src}: {k} — в workspace.yaml воркспейса {ws}")

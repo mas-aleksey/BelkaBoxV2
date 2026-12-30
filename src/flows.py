@@ -12,6 +12,7 @@
 import asyncio
 import logging
 from contextlib import nullcontext
+from contextvars import Context
 from datetime import UTC, datetime, timedelta
 
 from dbos import DBOS, SetEnqueueOptions, SetWorkflowID
@@ -187,7 +188,18 @@ async def record(name: str, started: datetime | None, status: str, text: str, th
 
 @DBOS.workflow()
 async def scheduled(when: datetime, name: str) -> None:
-    await enqueue(name, None, once=True)
+    if agents.index().get(name) == name:
+        await review(name)
+    else:
+        await enqueue(name, None, once=True)
+
+
+@DBOS.step()
+async def review(name: str) -> None:
+    import daily  # он сам импортирует flows через live
+
+    # Пустой контекст: поднятый здесь процесс разговора живёт дольше workflow, его шаги — не шаги этого workflow.
+    await asyncio.create_task(daily.review(name), context=Context())
 
 
 @DBOS.workflow()

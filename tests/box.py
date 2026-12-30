@@ -51,7 +51,7 @@ subprocess.run("openssl req -x509 -newkey rsa:2048 -nodes -keyout client.key -ou
 os.environ["SSL_CERT_FILE"] = str(TMP / "server.crt")
 
 CLAUDE = '''#!/usr/bin/env python3
-import json, os, pathlib, sys, threading, time, urllib.request, uuid
+import datetime, json, os, pathlib, sys, threading, time, urllib.request, uuid
 
 def arg(k):
     return sys.argv[sys.argv.index(k) + 1] if k in sys.argv else None
@@ -70,7 +70,7 @@ def say(e):
 def journal(role, content):
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a") as f:
-        f.write(json.dumps({"type": role, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00Z",
+        f.write(json.dumps({"type": role, "uuid": str(uuid.uuid4()), "timestamp": datetime.datetime.now(datetime.UTC).isoformat(),
                             "message": {"role": role, "content": content}}) + "\\n")
 
 def api(text):

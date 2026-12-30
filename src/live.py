@@ -75,7 +75,7 @@ class Chat:
         self.used = time.monotonic()
         self.opts: dict = {}
         self.limits: dict = {}  # с какими запущен: настройки могут сломать посреди хода
-        self.sig, self.proc, self.token, self.timer = "", None, "", None
+        self.sig, self.known, self.proc, self.token, self.timer = "", [], None, "", None
         self.ready = asyncio.ensure_future(self._start())
 
     @property
@@ -90,12 +90,10 @@ class Chat:
 
         a = agents.load(self.agent)
         self.token = gateway.issue(self.agent, agents.perms_of(a))
-        self.sig, self.limits = signature(a), a["limits"]
+        self.sig, self.known, self.limits = signature(a), known(a), a["limits"]
         a["model"] = await agents.latest(a["model"])
         p = agents.plan(a, agents.access(a["access"]), self.token)
         self.opts = {"model": a["model"], "effort": a["effort"]}
-        if a["notes"]:
-            await notes.pull()
         cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--include-partial-messages", "--prompt-suggestions", *p["flags"], *(["--resume", self.session] if self.session else [])]
         if a["resident"]:
@@ -237,6 +235,12 @@ def signature(a: dict) -> str:
                        *(agents.inside(a["workspace"], f).read_text() if f.exists() else "" for f in mds)], sort_keys=True, default=str)
 
 
+def known(a: dict) -> list[int]:
+    """Когда менялись оглавления памяти и заметок: claude читает их при старте, запасной процесс мог прочесть прежние."""
+    files = [*a["state"].glob("projects/*/memory/MEMORY.md"), *([notes.ROOT / "INDEX.md"] if a["notes"] else [])]
+    return [f.stat().st_mtime_ns for f in files if f.exists()]
+
+
 async def send(agent: str, text: str, tid: int | None = None, reply_to: int | None = None,
                quiet: bool = False, opts: dict | None = None) -> int:
     """Сообщение человека чат-агенту; новый разговор (tid None) заводится сразу — панель открывает
@@ -247,7 +251,7 @@ async def send(agent: str, text: str, tid: int | None = None, reply_to: int | No
         thread = tg.OWNER if a["dm"] else (await threads.topic(agent) or 0)
         tid = await threads.save(None, agent, thread, None, "running")
     session = t and t["session"]
-    chat = bind(agent, tid, session, signature(a))
+    chat = bind(a, agent, tid, session)
     shown = text
     text = await actions.take_edits(session, text)
     if chat.fresh:
@@ -314,10 +318,10 @@ async def interrupt(tid: int) -> bool:
     return True
 
 
-def bind(agent: str, tid: int, session: str | None, sig: str) -> Chat:
-    pool = POOL.setdefault(agent, [])
-    for c in [c for c in pool if c.tid is None and (c.sig and c.sig != sig or c.ready.done() and c.ready.exception())]:
-        c.stop()  # запасной со старым конфигом или не поднялся
+def bind(a: dict, agent: str, tid: int, session: str | None) -> Chat:
+    pool, sig = POOL.setdefault(agent, []), signature(a)
+    for c in [c for c in pool if c.tid is None and (c.sig and (c.sig, c.known) != (sig, known(a)) or c.ready.done() and c.ready.exception())]:
+        c.stop()  # запасной со старым конфигом или старыми оглавлениями, или не поднялся
     chat = next((c for c in pool if c.tid == tid), None)
     if chat and chat.sig and chat.sig != sig and not chat.busy:
         chat.stop()  # agent.yaml или CLAUDE.md поменялись: тот же разговор в новом процессе

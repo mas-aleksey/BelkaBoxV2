@@ -13,7 +13,7 @@ import adapters.mail  # noqa: F401
 import adapters.pachca  # noqa: F401
 import adapters.paperless  # noqa: F401
 import adapters.telegram  # noqa: F401
-import notes  # noqa: F401 — notes.write в Gateway
+import notes
 import agents
 import browser
 import gateway
@@ -50,6 +50,7 @@ async def main() -> None:
     flows.WATCHERS.append(asyncio.create_task(flows.rescan()))  # ссылка — чтобы сборщик мусора не снял
     flows.WATCHERS.append(asyncio.create_task(flows.bases()))
     flows.WATCHERS.append(asyncio.create_task(browser.sweeper()))
+    flows.WATCHERS.append(asyncio.create_task(notes.puller()))
     flows.WATCHERS.append(asyncio.create_task(actions.sweeper()))
     if port := os.environ.get("WEB_PORT"):
         await web.start(int(port))
