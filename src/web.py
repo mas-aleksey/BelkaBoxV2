@@ -550,7 +550,7 @@ async def send(req: web.Request) -> web.Response:
         if name not in agents.names():
             raise web.HTTPNotFound()
     if live.is_chat(agents.load(name)):
-        tid = await live.send(name, text, tid, quiet=True, opts=opts, task=bool(d.get("task")))
+        tid = await live.send(name, text, tid, quiet=True, opts=opts)
         return web.json_response({"ok": True, "thread": tid})
     tid = await flows.enqueue(name, text, tid, quiet=True, opts=opts)
     return web.json_response({"ok": True, **({"thread": tid} if tid else {})})

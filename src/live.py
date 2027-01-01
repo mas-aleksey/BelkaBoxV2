@@ -36,12 +36,9 @@ MAX_LIVE = 12  # процессов на агента, с запасным
 KEEP_MB = 2048  # память keep-контейнера: процессы разговоров, git и тесты агента
 SPARE_MB = 400  # свободной памяти нужно под новый процесс
 # Разговор с ключом — задача: в каждом ходе агент называет её состояние; человеку — текст над JSON.
-STATE = ('"status": "need_human" | "waiting" | "ok", "title": "что с задачей сейчас: чего ждёт, до 60 знаков", '
-         '"due": "срок ГГГГ-ММ-ДД, если он есть"}. '
-         'need_human — ждёт человека, waiting — ждёт других, ok — задача закончена.')
-TASK = agents.ASK + "{" + STATE
-NEW = agents.ASK + '{"key": "короткое имя задачи", "task": "название, 2-4 слова", ' + STATE + (
-    ' Это новая задача с доски: JSON заводит её карточку. Передал её агенту через dispatch_agent с key — JSON не нужен, карточка будет у него.')
+TASK = agents.ASK + ('{"status": "need_human" | "waiting" | "ok", "title": "что с задачей сейчас: чего ждёт, до 60 знаков", '
+                     '"due": "срок ГГГГ-ММ-ДД, если он есть"}. '
+                     'need_human — ждёт человека, waiting — ждёт других, ok — задача закончена.')
 POOL: dict[str, list["Chat"]] = {}
 DRAFTS: dict[int, str] = {}  # разговор → текст ответа, который ещё пишется
 HINTS: dict[int, str] = {}  # разговор → вероятная следующая реплика человека, от claude
@@ -248,9 +245,9 @@ def known(a: dict) -> list[int]:
 
 
 async def send(agent: str, text: str, tid: int | None = None, reply_to: int | None = None,
-               quiet: bool = False, opts: dict | None = None, task: bool = False) -> int:
+               quiet: bool = False, opts: dict | None = None) -> int:
     """Сообщение человека чат-агенту; новый разговор (tid None) заводится сразу — панель открывает
-    его и смотрит, как пишется ответ. task — новая задача с доски. Возвращает id разговора."""
+    его и смотрит, как пишется ответ. Возвращает id разговора."""
     a = agents.load(agent)
     t = await threads.get(tid) if tid else None
     if not t:  # тема Telegram, если уже есть; открывается при итоге — flows.topic
@@ -266,15 +263,13 @@ async def send(agent: str, text: str, tid: int | None = None, reply_to: int | No
             text = f"{a['prompt']}\n\nСообщение человека:\n{text}"
     if t and t["key"]:
         text += TASK
-    elif task:
-        text += NEW
     await threads.save(tid, agent, 0, None, "running")
     turn = {"text": text, "shown": shown, "reply_to": reply_to, "quiet": quiet, "opts": opts or {}, "t": time.monotonic()}
     chat.turns.append(turn)
     tidy(agent)
-    start = asyncio.ensure_future(go(chat, turn))  # не ждать запуска: панель открывает разговор сразу
-    TASKS.add(start)
-    start.add_done_callback(TASKS.discard)
+    task = asyncio.ensure_future(go(chat, turn))  # не ждать запуска: панель открывает разговор сразу
+    TASKS.add(task)
+    task.add_done_callback(TASKS.discard)
     return tid
 
 
