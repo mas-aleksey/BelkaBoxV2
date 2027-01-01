@@ -126,6 +126,8 @@
   #board i { padding: 1px 6px; border-radius: 5px; font-style: normal; background: #8883 } #board i.hot { background: #c93c37; color: #fff }
   #board [data-done] { margin: -8px -9px -8px -4px; padding: 8px 10px; font-size: 14px; background: none }
   @media (max-width: 700px) { #board { grid-template-columns: repeat(4, 82%); scroll-snap-type: x mandatory } #board > div { scroll-snap-align: center } #board .you { order: -1 } }
+  /* «+ Задача» — только на доске: в верхней полосе, на телефоне — над меню. */
+  .task, #bar .task { display: none } .root #bar .task { display: flex; margin-left: auto; border-color: #2e9e4a; font-weight: 600 }
   #win { grid-column: 1/-1 !important; grid-row: 1/-1 !important }
   details.prompt > summary { cursor: pointer; font-family: system-ui, sans-serif }
   .pin { -webkit-line-clamp: 1 }
@@ -143,6 +145,7 @@
     #lims { padding: 4px; border: 0 } #limsum span { display: inline; margin-left: 10px } #wslim { left: 8px; right: 8px; bottom: 100%; width: auto; margin: 0 }
     .folded:not(.root) #bar, .folded:not(.root) #rail { display: none }  /* открытый разговор — на весь экран */
     aside#drawer { width: 100vw }
+    .root #bar .task { display: none } .root #mid > .task { display: block; flex: none; margin: 8px 10px; padding: 10px; border-color: #2e9e4a; border-radius: 8px; font-weight: 600 }
   }
   /* Свайп назад: старый экран уезжает вправо, под ним сразу новый. */
   ::view-transition-old(root) { z-index: 1; animation: .25s ease-out swipe } ::view-transition-new(root) { animation: none }
@@ -156,10 +159,11 @@
 </style>
 </head>
 <body>
-<div id="bar"><div id="ws"></div><button id="wsadd" title="новый воркспейс">＋</button></div>
+<div id="bar"><div id="ws"></div><button id="wsadd" title="новый воркспейс">＋</button><button class="task">+ Задача</button></div>
 <div id="mid">
 <nav id="rail"><div id="parts"></div>
   <details id="lims"><summary title="занято за 5 часов · за неделю">Лимиты<span id="limsum"></span></summary><div id="wslim"></div></details></nav>
+<button class="task">+ Задача</button>
 <div id="top">
 <aside id="nav"><button id="new">+ Новый разговор</button><div id="list"></div></aside>
 <button id="fold" title="список разговоров" aria-label="скрыть или показать список разговоров"></button>
@@ -206,7 +210,7 @@ const narrow = () => innerWidth <= 700;
 const store = (k, d) => JSON.parse(localStorage.getItem(k) ?? JSON.stringify(d));
 const seen = store("seen", {});  // отметка «готово, не видел»: updated_at, при котором разговор открывали
 let first = !localStorage.getItem("seen");
-let cur = +location.hash.slice(1) || null, es = null, LIST = {agents: [], threads: [], defaults: {}}, draft = null, ACTS = [], stick = true;
+let cur = +location.hash.slice(1) || null, es = null, LIST = {agents: [], threads: [], defaults: {}}, draft = null, fresh = false, ACTS = [], stick = true;
 // Воркспейс — в URL (?ws=), чтобы ссылка и перезагрузка открывали его же; запасной — последний выбранный.
 let ws = new URLSearchParams(location.search).get("ws") || store("ws", ""), chip = "", SYS = [], fsys = null;  // выбранные агент и скрипт
 let part = "";  // раздел слева: board, chats, agents, sys; пусто — список ещё не пришёл
@@ -267,7 +271,7 @@ function drawList() {
   if (!sys.some(s => s.name === fsys)) fsys = null;
   const job = part === "sys" && sys.find(s => s.name === fsys), who = part === "agents" ? chip : main[0], tasks = boarded();
   document.body.dataset.part = part;
-  document.body.classList.toggle("solo", solo()); document.body.classList.toggle("root", part === "board" && !cur);
+  document.body.classList.toggle("solo", solo()); document.body.classList.toggle("root", part === "board" && !cur && !fresh);
   $("new").hidden = part !== "chats";
   $("ws").innerHTML = ids.map(w => { const {title, icon} = spaces[w], n = waits(w).length;
     return `<button data-ws="${esc(w)}"${w === ws ? " class=on" : ""} title="${esc(title)}"><b>${esc(icon)}</b><span>${esc(title)}</span>${n ? `<i class=cnt>${n}</i>` : ""}</button>`; }).join("");
@@ -320,7 +324,7 @@ function boardCard(x) {
     `${asks(x) || x.status === "waiting" || (broken(x) && !x.pending) ? `<i data-done="${x.id}" title="в готовые">✓</i>` : ""}</small></button>`;
 }
 function drawBoard() {
-  const on = part === "board" && !cur;
+  const on = part === "board" && !cur && !fresh;
   $("board").hidden = !on; $("hd").hidden = $("logbox").hidden = on; $("form").hidden = !cur && !draft;
   if (cur || !LIST.workspaces) return;
   head();
@@ -414,10 +418,10 @@ function select(agent, sys = fsys) {
 $("pick").onchange = () => { if (dtab === "sys") fsys = $("pick").value; else chip = $("pick").value; tab(dtab); };
 // Раздел без открытого разговора: доска, новый разговор с главным, карточка агента или скрипта. На телефоне — список раздела.
 const main = () => team().find(isMain) || null;
-function go(p) {
+function go(p, task) {  // task — поле новой задачи вместо доски
   part = p;
   const agent = main();
-  enter(null, agent);
+  enter(null, agent, task);
   if (narrow()) $("dclose").onclick();
   select(p === "agents" && chip || agent || "", p === "sys" ? fsys || scripts()[0]?.name : fsys);
   fillOpts({}, LIST.defaults?.[agent] || {});
@@ -425,6 +429,7 @@ function go(p) {
   if (solo()) tab(mine());
 }
 const home = () => go("board");
+for (const b of document.querySelectorAll(".task")) b.onclick = () => { go("board", true); if (narrow()) document.body.classList.add("folded"); $("text").focus(); };
 $("new").onclick = () => { go("chats"); if (narrow()) document.body.classList.add("folded"); $("text").focus(); };
 // В каком разделе живёт разговор; открытый с доски остаётся на ней.
 const place = t => part === "board" && columns().some(c => c[2].includes(t)) ? part : scriptOf(t) ? "sys" : boarded().has(t.id) ? "board"
@@ -445,11 +450,11 @@ function open(id) {  // разговор чужого воркспейса пе�
   if (a) select(a, scriptOf(t) || fsys); else drawList();
 }
 // Окно разговора с чистого листа: id null — доска. Недописанное остаётся у своего разговора.
-const TEXTS = {}, key = () => cur ?? draft;
-function enter(id, agent) {
+const TEXTS = {}, key = () => cur ?? (fresh ? "+" + draft : draft);
+function enter(id, agent, task = false) {
   TEXTS[key()] = $("text").value;
-  cur = id; draft = id ? null : agent; location.hash = id ?? "";
-  $("text").value = TEXTS[key()] || ""; $("text").placeholder = id ? "" : "Написать главному агенту…";
+  cur = id; draft = id ? null : agent; fresh = task; location.hash = id ?? "";
+  $("text").value = TEXTS[key()] || ""; $("text").placeholder = id ? "" : task ? "Что сделать и к какому сроку?" : "Написать главному агенту…";
   $("msgs").replaceChildren(); ACTS = []; drawQueue([]); head(agent);
   $("live").hidden = $("wait").hidden = $("ask").hidden = $("err").hidden = stick = true;
   $("win").classList.remove("busy");
@@ -458,7 +463,7 @@ function enter(id, agent) {
 }
 function head(agent) {
   const t = LIST.threads.find(t => t.id === cur);
-  $("who").innerHTML = cur ? `<b>${esc(nick(agent))}</b> · ${esc(t ? label(t) : "#" + cur)}` : "<b>Новый разговор</b>";
+  $("who").innerHTML = cur ? `<b>${esc(nick(agent))}</b> · ${esc(t ? label(t) : "#" + cur)}` : `<b>${fresh ? "Новая задача" : "Новый разговор"}</b>`;
 }
 // Один поток на вкладку: список и открытый разговор. Обрыв — EventSource переподключится сам,
 // сервер начнёт с полного состояния.
@@ -986,8 +991,8 @@ $("form").onsubmit = async e => {
   $("text").value = $("text").placeholder = "";
   const d = enqueue(text);
   try {
-    const r = await api("/api/send", {...(cur ? {thread: cur} : {agent: draft}), text, ...opts()});
-    if (draft && draft === k) { open(r.thread); enqueue(text); }
+    const r = await api("/api/send", {...(cur ? {thread: cur} : {agent: draft, task: fresh}), text, ...opts()});
+    if (!cur && key() === k) { const p = part; open(r.thread); part = p; drawList(); enqueue(text); }
   } catch {
     edit(k, v => (text + "\n" + v).trim());
     d.remove(); $("queue").hidden = !$("queue").children.length;

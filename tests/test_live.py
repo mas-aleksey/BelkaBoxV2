@@ -191,9 +191,10 @@ async def background(tid, tab):
 
 async def task():
     # Главный завёл в разговоре задачу: человеку — текст ответа, а не JSON; дальше о состоянии спрашивает коробка.
-    REPLY["подай заявку"] = ['Подал.\n{"status": "waiting", "key": "заявка", "task": "Заявка", "title": "ждёт ответа", "due": "2030-01-15"}']
-    tid = await send("подай заявку")
+    REPLY["подай заявку" + live.NEW] = ['Подал.\n{"status": "waiting", "key": "заявка", "task": "Заявка", "title": "ждёт ответа", "due": "2030-01-15"}']
+    tid = await send("подай заявку", task=True)  # «+ Задача» на доске
     t = await settled(tid, "waiting")
+    assert await asked("подай заявку" + live.NEW)
     assert (t["key"], t["title"], t["note"], str(t["due"])) == ("заявка", "Заявка", "ждёт ответа", "2030-01-15"), t
     tab = Tab(tid)
     await until(lambda: tab.feed and tab.feed[-1]["text"] == "Подал.")
