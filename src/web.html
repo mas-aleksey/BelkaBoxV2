@@ -111,20 +111,21 @@
   #dbody table { width: 100%; border-collapse: collapse; font-size: 12px }
   #dbody td, #dbody th { padding: 4px 0; border-bottom: 1px solid #8883; text-align: right } #dbody td:first-child { text-align: left }
   #dbody p { margin: 0 0 16px }
-  /* Доска: колонка — статус, карточка — задача. На телефоне колонки листаются вбок, первой — «Нужен ты». */
-  #board { flex: 1; overflow: auto; display: grid; grid-template-columns: repeat(4, minmax(190px, 1fr)); gap: 10px; padding: 14px; background: Canvas }
+  /* Доска: один список карточек, важное сверху; на широком экране карточки группы встают в ряд. */
+  #board { flex: 1; overflow: auto; padding: 14px 14px 76px; background: Canvas }
   #board[hidden] { display: none }
-  #board > div { padding: 8px; border-radius: 10px; background: #8881 }
+  #board .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 8px; margin-bottom: 20px }
+  #board .wait button { opacity: .75 } #board .slim button > span { display: none } #board .slim small { margin-top: 3px }
   #board h4 { display: flex; gap: 8px; align-items: center; margin: 2px 4px 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em }
-  #board h4::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: oklch(.65 var(--c, .15) var(--hue, 0)) } #board h4 span { margin-left: auto; opacity: .55 }
-  #board button { display: block; width: 100%; margin-bottom: 8px; padding: 9px 10px; text-align: left; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere;
+  #board h4::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: oklch(.65 var(--c, .15) var(--hue, 0)) } #board h4 span { opacity: .55 }
+  #board summary { margin: 2px 4px 10px; font-size: 13px; opacity: .7; cursor: pointer }
+  #board button { display: flex; flex-direction: column; align-items: stretch; width: 100%; padding: 9px 10px; text-align: left; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere;
     background: Canvas; border: 1px solid #8884; border-radius: 8px; box-shadow: 0 1px 2px #0002 }
   #board button:hover { border-color: #8889 }
   #board button b { display: block; font-size: 14px } #board button > span { display: block; opacity: .75 } #board button > span::first-letter { text-transform: uppercase }
   #board small { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: 11.5px } #board em { margin-left: auto; font-style: normal; opacity: .6 }
   #board i { padding: 1px 6px; border-radius: 5px; font-style: normal; background: #8883 } #board i.hot { background: #c93c37; color: #fff }
   #board [data-done] { margin: -8px -9px -8px -4px; padding: 8px 10px; font-size: 14px; background: none }
-  @media (max-width: 700px) { #board { grid-template-columns: repeat(4, 82%); scroll-snap-type: x mandatory } #board > div { scroll-snap-align: center } #board .you { order: -1 } }
   /* «+» — новый разговор: внизу меню, на телефоне кружок над ним. */
   #new { width: 44px; height: 44px; margin: auto auto 10px; padding: 0; border: 0; border-radius: 50%; font-size: 24px; line-height: 1; color: #fff; background: #2e9e4a }
   #win { grid-column: 1/-1 !important; grid-row: 1/-1 !important }
@@ -243,9 +244,12 @@ const scripts = () => SYS.filter(s => s.workspace === ws);
 const scriptOf = t => SYS.find(s => s.runs.some(r => r.thread === t.id))?.name || null;  // разговор завёл скрипт — он в его списке, не у главного
 const team = () => LIST.agents.filter(a => LIST.defaults[a]?.workspace === ws).sort((a, b) => !!isMain(b) - !!isMain(a));  // главный первый
 // Что без человека не сдвинется: действие без решения, вопрос без ответа, упавший прогон (задача — всегда, остальное —
-// пока не открыли) и агент, который не запускается. Отсюда «Нужен ты» на доске и числа у агентов и воркспейсов.
+// пока не открыли), подошедший срок и агент, который не запускается. Дело со сроком дальше двух недель — «Позже», не сейчас.
+// Отсюда «Нужен ты» на доске и числа у агентов и воркспейсов.
+const dueIn = (t, n) => t.due && t.due <= new Date(Date.now() + n * 864e5).toLocaleDateString("sv");  // sv — ГГГГ-ММ-ДД
+const later = t => asks(t) && t.due && !dueIn(t, 14);
 const due = has => [...LIST.agents.filter(a => has(a) && LIST.defaults[a].error), ...LIST.threads.filter(t => has(t.agent) &&
-  (t.pending > 0 || t.status === "need_human" || (t.status === "error" && (t.key || unread(t)))))];
+  (t.pending > 0 || (t.status === "need_human" && !later(t)) || (t.status === "waiting" && dueIn(t, 0)) || (t.status === "error" && (t.key || unread(t)))))];
 const waits = w => due(a => LIST.defaults[a]?.workspace === w);
 function agentRow(a) {
   const d = LIST.defaults[a], ts = LIST.threads.filter(t => t.agent === a && !scriptOf(t)), n = due(x => x === a).length, s = SYS.find(x => x.name === `agent-${a}` && !x.workspace);
@@ -302,22 +306,23 @@ const PANES = ["files", "info"];  // эти два раздела открыва
 const ICON = {board: '<path d="M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z"/>', chats: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
   agents: '<path d="M5 9h14v10H5zM12 9V5M9 13v2M15 13v2"/><circle cx="12" cy="4" r="1"/>', sys: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/>',
   files: '<path d="M3 6h6l2 2h10v11H3z"/>', info: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'};
-// Колонка — статус, карточка — задача (разговор с ключом) и всё, что ждёт человека;
-// упавшее тоже у человека, первым. Дальше — по сроку. Название, фразу и срок даёт агент в итоге. Готовых — последние 10.
+// Карточка — задача (разговор с ключом) и всё, что ждёт человека; упавшее первым, дальше — по сроку.
+// Название, фразу и срок даёт агент в итоге. Готовые — за 3 дня, свёрнуты.
 const broken = x => !x.id || x.status === "error";
-function columns() {
+function groups() {
   const hot = waits(ws), mine = LIST.threads.filter(t => LIST.defaults[t.agent]?.workspace === ws && !hot.includes(t));
   const order = x => broken(x) ? "" : x.due || "9", sort = xs => xs.sort((a, b) => order(a).localeCompare(order(b)));
-  return [["В работе", "--hue:150", sort(mine.filter(t => t.key && ["running", "queued"].includes(t.status)))],
-    ["Нужен ты", "--hue:85", sort(hot)], ["Ждёт других", "--hue:250", sort(mine.filter(t => t.status === "waiting"))],
-    ["Готово", "--c:0", mine.filter(t => t.key && t.status === "ok").slice(0, 10)]];
+  return [["Нужен ты", "--hue:85", "", sort(hot)],
+    ["Идёт", "--hue:150", "wait", sort(mine.filter(t => t.status === "waiting" || (t.key && ["running", "queued"].includes(t.status))))],
+    ["Позже", "--hue:250", "slim", sort(mine.filter(later))],
+    ["Готово за 3 дня", "", "slim", mine.filter(t => t.key && t.status === "ok" && Date.now() - new Date(t.updated_at) < 3 * 864e5)]];
 }
-const boarded = () => new Set(columns().flatMap(c => c[2]).filter(t => t.key).map(t => t.id));
+const boarded = () => new Set(groups().flatMap(g => g[3]).filter(t => t.key).map(t => t.id));
 function boardCard(x) {
   const tag = (text, hot) => text ? `<i${hot ? " class=hot" : ""}>${esc(text)}</i>` : "";
   if (!x.id) return `<button data-chip="${esc(x)}"><b>${esc(nick(x))}</b><span>${esc(LIST.defaults[x].error.slice(0, 120))}</span><small>${tag("не запускается", 1)}</small></button>`;
   const due = x.status !== "ok" && x.due;
-  return `<button data-id="${x.id}"><b>${esc(x.title)}</b><span>${esc(x.note || "")}</span><small>${tag(broken(x) && "сломалось", 1)}${tag(x.pending > 0 && "⚑ нужно решение")}` +
+  return `<button data-id="${x.id}"><b>${x.status === "running" ? "<span class=live title=работает>●</span> " : ""}${esc(x.title)}</b><span>${esc(x.note || "")}</span><small>${tag(broken(x) && "сломалось", 1)}${tag(x.pending > 0 && "⚑ нужно решение")}` +
     `${tag(due && `до ${due.slice(8)}.${due.slice(5, 7)}`, due && new Date(due) - Date.now() < 3 * 864e5)}${tag(ticket(x))}<em>${esc(nick(x.agent))} · ${state(x)}</em>` +
     `${asks(x) || x.status === "waiting" || (broken(x) && !x.pending) ? `<i data-done="${x.id}" title="в готовые">✓</i>` : ""}</small></button>`;
 }
@@ -326,7 +331,11 @@ function drawBoard() {
   $("board").hidden = !on; $("hd").hidden = $("logbox").hidden = on; $("form").hidden = on || (!cur && !draft);
   if (cur || !LIST.workspaces) return;
   head();
-  if (on) $("board").innerHTML = columns().map(([name, hue, xs], i) => `<div style="${hue}"${i === 1 ? " class=you" : ""}><h4>${name}<span>${xs.length}</span></h4>${xs.map(boardCard).join("")}</div>`).join("");
+  if (!on) return;
+  const open = $("board").querySelector("details")?.open, cards = (cls, xs) => `<div class="cards ${cls}">${xs.map(boardCard).join("")}</div>`;
+  $("board").innerHTML = groups().filter(g => g[3].length).map(([name, hue, cls, xs]) => hue
+    ? `<h4 style="${hue}">${name}<span>${xs.length}</span></h4>${cards(cls, xs)}`
+    : `<details${open ? " open" : ""}><summary>${name}: ${xs.length}</summary>${cards(cls, xs)}</details>`).join("") || "<div class=none>Задач нет</div>";
 }
 $("board").onclick = e => {
   const d = e.target.closest("[data-done]"), r = e.target.closest("[data-id]"), c = e.target.closest("[data-chip]");
@@ -429,7 +438,7 @@ function go(p) {
 const home = () => go("board");
 $("new").onclick = () => { go("chats"); if (narrow()) document.body.classList.add("folded"); $("text").focus(); };
 // В каком разделе живёт разговор; открытый с доски остаётся на ней.
-const place = t => part === "board" && columns().some(c => c[2].includes(t)) ? part : scriptOf(t) ? "sys" : boarded().has(t.id) ? "board"
+const place = t => part === "board" && groups().some(g => g[3].includes(t)) ? part : scriptOf(t) ? "sys" : boarded().has(t.id) ? "board"
   : part === "agents" || !isMain(t.agent) ? "agents" : "chats";
 function start() {  // первый список: доска или разговор из ссылки
   const t = LIST.threads.find(t => t.id === cur), w = LIST.defaults[t?.agent]?.workspace;
