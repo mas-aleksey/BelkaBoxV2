@@ -100,7 +100,6 @@
   #list .meta { opacity: 1 } #list .meta .ago { opacity: .45 } #list .live { font-size: 11px; margin-right: 0 }
   @media (hover: none) { #list .meta .rename { opacity: .5 } }
   .cnt { background: #c9a227; color: #000; border-radius: 9px; padding: 0 6px; font-size: 11px; font-weight: 600 }
-  #new { margin: 8px 8px 0; padding: 8px; border: 1px solid #2e9e4a; border-radius: 6px; font-weight: 600 }
   aside#drawer { width: 380px }
   #dbody { flex: 1; overflow: auto; padding: 16px }
   aside.files #prow { padding-top: 0; gap: 4px } #pick { flex: 1; min-width: 0; margin: 0 }
@@ -126,8 +125,11 @@
   #board i { padding: 1px 6px; border-radius: 5px; font-style: normal; background: #8883 } #board i.hot { background: #c93c37; color: #fff }
   #board [data-done] { margin: -8px -9px -8px -4px; padding: 8px 10px; font-size: 14px; background: none }
   @media (max-width: 700px) { #board { grid-template-columns: repeat(4, 82%); scroll-snap-type: x mandatory } #board > div { scroll-snap-align: center } #board .you { order: -1 } }
-  /* «+ Задача» — только на доске: в верхней полосе, на телефоне — над меню. */
-  .task, #bar .task { display: none } .root #bar .task { display: flex; margin-left: auto; border-color: #2e9e4a; font-weight: 600 }
+  /* «+» — внизу меню, на телефоне кружок над ним; открывает выбор: задача или разговор. */
+  #plus { width: 44px; height: 44px; margin: auto auto 10px; padding: 0; border: 0; border-radius: 50%; font-size: 24px; line-height: 1; color: #fff; background: #2e9e4a }
+  #pmenu { inset: auto auto 12px 92px; width: 280px; margin: 0; padding: 10px; color: inherit; background: Canvas; border: 1px solid #8886; border-radius: 16px; box-shadow: 0 6px 24px #0008 }
+  #pmenu button { display: block; width: 100%; padding: 10px 12px; border: 0; border-radius: 10px; font-size: 15px; font-weight: 600; text-align: left } #pmenu button:hover { background: #8882 }
+  #pmenu small { display: block; font-size: 12px; font-weight: 400; opacity: .6 } #pmenu button:last-child { margin-top: 8px; text-align: center; color: #fff; background: #2e9e4a }
   #win { grid-column: 1/-1 !important; grid-row: 1/-1 !important }
   details.prompt > summary { cursor: pointer; font-family: system-ui, sans-serif }
   .pin { -webkit-line-clamp: 1 }
@@ -145,7 +147,8 @@
     #lims { padding: 4px; border: 0 } #limsum span { display: inline; margin-left: 10px } #wslim { left: 8px; right: 8px; bottom: 100%; width: auto; margin: 0 }
     .folded:not(.root) #bar, .folded:not(.root) #rail { display: none }  /* открытый разговор — на весь экран */
     aside#drawer { width: 100vw }
-    .root #bar .task { display: none } .root #mid > .task { display: block; flex: none; margin: 8px 10px; padding: 10px; border-color: #2e9e4a; border-radius: 8px; font-weight: 600 }
+    #plus { position: absolute; z-index: 11; right: 14px; bottom: calc(100% + 14px); width: 54px; height: 54px; margin: 0; box-shadow: 0 2px 10px #0006 }
+    #pmenu { inset: auto 12px 96px; width: auto } #list, #board, #dbody, #tree { padding-bottom: 80px }
   }
   /* Свайп назад: старый экран уезжает вправо, под ним сразу новый. */
   ::view-transition-old(root) { z-index: 1; animation: .25s ease-out swipe } ::view-transition-new(root) { animation: none }
@@ -159,13 +162,12 @@
 </style>
 </head>
 <body>
-<div id="bar"><div id="ws"></div><button id="wsadd" title="новый воркспейс">＋</button><button class="task">+ Задача</button></div>
+<div id="bar"><div id="ws"></div><button id="wsadd" title="новый воркспейс">＋</button></div>
 <div id="mid">
-<nav id="rail"><div id="parts"></div>
+<nav id="rail"><div id="parts"></div><button id="plus" popovertarget="pmenu" aria-label="создать">+</button>
   <details id="lims"><summary title="занято за 5 часов · за неделю">Лимиты<span id="limsum"></span></summary><div id="wslim"></div></details></nav>
-<button class="task">+ Задача</button>
 <div id="top">
-<aside id="nav"><button id="new">+ Новый разговор</button><div id="list"></div></aside>
+<aside id="nav"><div id="list"></div></aside>
 <button id="fold" title="список разговоров" aria-label="скрыть или показать список разговоров"></button>
 <div id="panes">
   <section id="win" style="--w:60;--h:24">
@@ -193,6 +195,7 @@
 </div>
 </div>
 <div id="fmenu" popover></div>
+<div id="pmenu" popover><button data-new="board">Задача<small>Завести карточку на доске</small></button><button data-new="chats">Разговор</button></div>
 <dialog id="view"><div id="vbar"><button id="vclose" title="назад" aria-label="назад">←</button><b id="vname"></b>
   <span><button id="vact"></button><button id="vmenu" title="действия" aria-label="действия">⋯</button></span></div><div id="vnote" class="note"></div><div id="vbody"></div></dialog>
 <dialog id="add"><form></form></dialog>
@@ -272,7 +275,6 @@ function drawList() {
   const job = part === "sys" && sys.find(s => s.name === fsys), who = part === "agents" ? chip : main[0], tasks = boarded();
   document.body.dataset.part = part;
   document.body.classList.toggle("solo", solo()); document.body.classList.toggle("root", part === "board" && !cur && !fresh);
-  $("new").hidden = part !== "chats";
   $("ws").innerHTML = ids.map(w => { const {title, icon} = spaces[w], n = waits(w).length;
     return `<button data-ws="${esc(w)}"${w === ws ? " class=on" : ""} title="${esc(title)}"><b>${esc(icon)}</b><span>${esc(title)}</span>${n ? `<i class=cnt>${n}</i>` : ""}</button>`; }).join("");
   if (LIMS !== ws) { loadLimits(LIMS = ws); $("ws").querySelector(".on")?.scrollIntoView({inline: "center", block: "nearest"}); }
@@ -325,7 +327,7 @@ function boardCard(x) {
 }
 function drawBoard() {
   const on = part === "board" && !cur && !fresh;
-  $("board").hidden = !on; $("hd").hidden = $("logbox").hidden = on; $("form").hidden = !cur && !draft;
+  $("board").hidden = !on; $("hd").hidden = $("logbox").hidden = on; $("form").hidden = on || (!cur && !draft);
   if (cur || !LIST.workspaces) return;
   head();
   if (on) $("board").innerHTML = columns().map(([name, hue, xs], i) => `<div style="${hue}"${i === 1 ? " class=you" : ""}><h4>${name}<span>${xs.length}</span></h4>${xs.map(boardCard).join("")}</div>`).join("");
@@ -429,8 +431,13 @@ function go(p, task) {  // task — поле новой задачи вмест�
   if (solo()) tab(mine());
 }
 const home = () => go("board");
-for (const b of document.querySelectorAll(".task")) b.onclick = () => { go("board", true); if (narrow()) document.body.classList.add("folded"); $("text").focus(); };
-$("new").onclick = () => { go("chats"); if (narrow()) document.body.classList.add("folded"); $("text").focus(); };
+$("pmenu").onclick = e => {
+  const p = e.target.closest("button")?.dataset.new;
+  if (!p) return;
+  $("pmenu").hidePopover(); go(p, p === "board");
+  if (narrow()) document.body.classList.add("folded");
+  $("text").focus();
+};
 // В каком разделе живёт разговор; открытый с доски остаётся на ней.
 const place = t => part === "board" && columns().some(c => c[2].includes(t)) ? part : scriptOf(t) ? "sys" : boarded().has(t.id) ? "board"
   : part === "agents" || !isMain(t.agent) ? "agents" : "chats";
