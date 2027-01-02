@@ -233,9 +233,7 @@ def roots(req: web.Request) -> dict[str, Path]:
         a = agents.load(agent)
         ws = a["workspace"]
         if not a["main"]:
-            w = agents.root(ws)
-            r = {"/CLAUDE.md": w / "CLAUDE.md", "/agent": a["dir"], "/state": a["state"]}
-            r |= {f"/workspace/{d}": w / d for d in ("files", "repos") if (w / d).is_dir()}
+            r = {"/CLAUDE.md": agents.root(ws) / "CLAUDE.md"} | {path: d for path, (d, _) in agents.folders(a).items()}
             return r | {f"/personal/{d}".rstrip("/"): notes.ROOT / d for d in a["notes"]}
     return {"workspace.yaml": agents.WS / ws / "workspace.yaml", "/workspace": agents.root(ws)}
 

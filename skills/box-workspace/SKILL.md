@@ -15,7 +15,7 @@ description: Как главному агенту вести свой воркс
   CLAUDE.md            # о проекте: мне — как проектный, фоновым — системным промптом
   setup.sh             # какие программы поставить в контейнеры
   files/               # файлы проектов: фоновым — только чтение
-  repos/               # рабочие копии: общие на всех агентов
+  repos/               # рабочие копии: фоновым — по полю repos в agent.yaml
   staff/claude/        # мой CLAUDE_CONFIG_DIR: сессии; CLAUDE.md — мои личные инструкции
   staff/agents/<имя>/  # фоновый агент: agent.yaml, PROMPT.md, preflight.py, .env
   staff/states/<имя>/  # его состояние и сессии
@@ -37,7 +37,7 @@ description: Как главному агенту вести свой воркс
 - Каждый прогон фонового агента — новый LXC, после прогона он удаляется. Остаются только
   `/state`, `repos/` и файлы, которые агент туда записал.
 - В контейнере агента: `/agent` — его папка, только чтение; `/state` — состояние;
-  `/workspace/files` — только чтение; `/workspace/repos` — запись, `repos: ro` — чтение.
+  `/workspace/files` — только чтение; `/workspace/repos` — только с полем `repos`: `ro` — чтение, `rw` — запись.
 - В чистом контейнере Ubuntu 24.04 — python3 с yaml, node, git, curl, ripgrep. Остальное ставит
   `setup.sh`. Docker в контейнере не работает.
 - Память — `limits.memory_mb`, 512 по умолчанию. Разработке — 1024.
@@ -78,7 +78,7 @@ model: haiku                    # нет — defaults воркспейса, по
 effort: low
 limits: {max_turns: 30, timeout_sec: 900, memory_mb: 512}
 permissions: {}                 # инструменты: mail, calendar, telegram, pachca, paperless, notes, agents (can_ask), browser (allowed_domains или shared)
-repos: ro                       # нет — repos на запись
+repos: ro                       # ro — чтение, rw — запись; нет — репозиториев нет
 retention_days: 14              # разговор без движения дольше — ночью удаляется, кроме архива
 parallel: 2                     # нет — прогоны по одному; ниже
 ```

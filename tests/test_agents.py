@@ -62,6 +62,13 @@ def config():
     assert q["mail"] == ["gmail"] and q["notes"] == ["purchases"] and q["model"] == "sonnet" and q["access"] is None
     assert agents.workspace("w")["icon"] == "7"
     shutil.rmtree(d)
+    # Репозитории — только по полю repos.
+    (W / "repos").mkdir()
+    for y, want in ("", None), ("repos: ro", True), ("repos: rw", False):
+        d = agent("w", "q", y)
+        disks = agents.plan(agents.load("q"), agents.access(None), "t")["disks"]
+        assert disks.get("/workspace/repos", (0, None))[1] is want, (y, disks)
+    shutil.rmtree(d)
     # Мост — один на воркспейс.
     write("w/workspace.yaml", "network: [a]")
     fails("network — имя моста", agents.load, "a")

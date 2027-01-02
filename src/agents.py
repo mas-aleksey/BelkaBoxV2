@@ -9,7 +9,7 @@
       setup.sh               # что поставить поверх agent-base всем агентам воркспейса, см. flows.bases()
       CLAUDE.md              # инструкции всем: главному — как проектный, остальным — --append-system-prompt
       files/                 # файлы проектов: у фоновых агентов — /workspace/files, только на чтение
-      repos/                 # общий рабочий каталог команды: /workspace/repos, на запись
+      repos/                 # общий рабочий каталог команды: /workspace/repos, фоновым — по полю repos
       staff/                 # служебное
         claude/              # CLAUDE_CONFIG_DIR главного: сессии; CLAUDE.md — его инструкции
         agents/<имя>/        # фоновый: agent.yaml, PROMPT.md, preflight.py, .env; в LXC — /agent, только чтение
@@ -28,7 +28,7 @@
     limits: {max_turns: 30, timeout_sec: 900, memory_mb: 512}
     permissions: {}          # инструменты Gateway, см. gateway.py; notes — notes.py;
                              # browser: {allowed_domains: ["*.dhl.com"]} — свой браузер, {shared: true} — браузер главного, browser.py
-    repos: ro                # /workspace/repos только на чтение; нет поля — на запись
+    repos: ro                # /workspace/repos: ro — чтение, rw — запись; нет поля — репозиториев нет
     retention_days: 14       # разговор без движения дольше — ночью удаляется вместе с журналом
     parallel: 2              # до двух прогонов сразу, в одном разговоре — по одному; preflight отдаёт
                              # JSON {ключ: текст}: новость по ключу идёт в разговор этого ключа, "" — в новый
@@ -286,10 +286,10 @@ def load(name: str) -> dict:
         dirs = notes.read_dirs(perms)
     except ValueError as e:
         raise ValueError(f"{src}: {e}") from None
-    repos = cfg.get("repos", "rw")
+    repos = cfg.get("repos")
     dm = main and w["admin"]
     resident = dm and RESIDENT
-    if repos not in ("rw", "ro"):
+    if repos not in (None, "rw", "ro"):
         raise ValueError(f"{src}: repos — rw или ro")
     if "workspace" in perms:
         raise ValueError(f"{src}: инструменты workspace выдаёт main в workspace.yaml, не permissions")
@@ -538,6 +538,17 @@ def dotenv(p: Path) -> dict[str, str]:
     return out
 
 
+def folders(a: dict) -> dict[str, tuple[Path, bool]]:
+    """Папки фонового агента: путь в контейнере → (каталог коробки, только чтение). По ним — диски и «Файлы» в панели.
+    Общее — по тем же путям, что у главного; files/ пишут человек и главный."""
+    ws, wdir = a["workspace"], root(a["workspace"])
+    out = {"/agent": (a["dir"], True), "/state": (a["state"], False)}
+    for d, mode in (("files", "ro"), ("repos", a["repos"])):
+        if mode and inside(ws, wdir / d).is_dir():
+            out[f"/workspace/{d}"] = (wdir / d, mode == "ro")
+    return out
+
+
 def plan(a: dict, acc: dict, token: str) -> dict:
     """Что нужно claude агента в его контейнере: env, файлы rootfs, диски, cwd и флаги claude без
     промпта. Одно и то же у прогона (_run) и у живого процесса разговора (live). Главный работает в
@@ -564,11 +575,8 @@ def plan(a: dict, acc: dict, token: str) -> dict:
         disks = {}
     elif a["main"]:
         disks["/workspace"] = (host(wdir), False)  # вся рабочая папка: файлы, агенты, их состояние, .env
-    else:  # общее — по тем же путям, что у главного; files/ пишут человек и главный
-        disks |= {"/agent": (host(a["dir"]), True), "/state": (host(state), False)}
-        for d, ro in (("files", True), ("repos", a["repos"] == "ro")):
-            if inside(ws, wdir / d).is_dir():
-                disks[f"/workspace/{d}"] = (host(wdir / d), ro)
+    else:
+        disks |= {path: (host(d), ro) for path, (d, ro) in folders(a).items()}
     if not a["resident"]:
         env |= GIT_SAFE
     flags = ["--model", a["model"], "--max-turns", str(a["limits"]["max_turns"]), "--dangerously-skip-permissions",

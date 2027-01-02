@@ -22,6 +22,7 @@ AGENT = agent("w", "a", 'permissions: {notes: {read: [purchases]}}\ntrigger: {cr
               "import pathlib; print(pathlib.Path('/state/new').read_text(), end='')")
 write("w/workspace.yaml", "title: W\nnotes: {read: [purchases]}\nmain: {}\n")
 write("w/workspace/files/brief.md", "бриф")
+write("w/workspace/repos/r/f", "")  # поля repos у агента нет: в его файлах не видно
 write("w/workspace/.env", "K=v\n")
 for f, text in {"purchases/x.md": "покупка", "family/secret.md": "нельзя"}.items():
     (box.NOTES / f).parent.mkdir(parents=True, exist_ok=True)
