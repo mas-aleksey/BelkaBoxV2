@@ -165,7 +165,15 @@
   #add label { font-size: 11px } #add div { display: flex; gap: 8px; justify-content: flex-end }
   #add input, #add textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px; font: 13px system-ui, sans-serif; color: inherit; background: none; border: 1px solid #8886; border-radius: 6px }
   #add textarea { max-height: none; field-sizing: fixed; resize: vertical }
-  @media (max-width: 700px) { dialog:not(#add) { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0 } }
+  /* «Файлы» на широком экране: дерево слева, файл справа от него, а не окном. */
+  @media (min-width: 701px) {
+    .full #dcols:has(> #tree:not([hidden])) { grid-template-columns: minmax(240px, 360px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-content: stretch; align-items: stretch; overflow: hidden }
+    .full #tree { overflow: auto }
+    .full #dcols:has(> #tree:not([hidden])):not(:has(> [open]))::after { content: "Выберите файл"; place-self: center; opacity: .5 }
+    #dcols > #view { position: static; width: auto; height: auto; max-width: none; max-height: none; margin: 0; overflow: hidden; background: light-dark(#fff, #202226); border-color: #8884; border-radius: 8px; box-shadow: 0 1px 2px #0002 }
+    #dcols #vbar { grid-template-columns: minmax(0, 1fr) auto; padding-left: 16px } #dcols #vclose { display: none }
+  }
+  @media (max-width: 700px) { #dcols > #view { position: fixed; inset: 0; z-index: 12 } dialog:not(#add) { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0 } }
 </style>
 </head>
 <body>
@@ -610,7 +618,7 @@ async function loadLimits(w) {
     : (l.status === "rejected" ? `<div class=hot>исчерпан${l.reset ? `, сброс ${soon(l.reset * 1000)}` : ""}${l.message ? `: ${esc(l.message)}` : ""}</div>` : "") +
       subs.map(sub).join("");
 }
-$("dclose").onclick = () => { document.body.classList.remove("full"); document.body.classList.add("rfolded"); sessionStorage.removeItem("ropen"); drawList(); };
+$("dclose").onclick = () => { hideView(); document.body.classList.remove("full"); document.body.classList.add("rfolded"); sessionStorage.removeItem("ropen"); drawList(); };
 $("rfold").onclick = () => shown() ? $("dclose").onclick() : wsDrawer(mine());
 // Сводка журнала: строки — показатели, столбцы — сегодня, эта неделя, 7 дней; строки из одних нулей не нужны.
 function statsTable(st) {
@@ -827,6 +835,7 @@ function card(a) {
 let dtab = sessionStorage.getItem("dtab") || "info";
 function tab(t) {
   if (t === "sys" && !scripts().length) t = "info";  // у этого воркспейса скриптов нет
+  hideView();
   dtab = t; sessionStorage.setItem("dtab", t);
   if (t === "sys") fsys ||= scripts()[0].name;
   for (const id of ["dbody", "dbtns", "tree"]) $(id).replaceChildren();
@@ -840,9 +849,10 @@ function tab(t) {
 // Дерево: корни с ro (только чтение), папки, файлы. Правится всё, кроме /personal. Корень-файл — CLAUDE.md.
 let FILES = [];
 const DOTS = `<i role=button aria-label="действия">⋯</i>`;
-const unfold = new Map();  // папка → раскрыта; по умолчанию — только свои файлы агента
+const unfold = new Map(JSON.parse(sessionStorage.getItem("unfold") || "[]"));  // папка → раскрыта; по умолчанию — только свои файлы агента
 const NAMES = {"/agent": "Файлы агента", "/state": "Память агента", "/workspace/files": "Общие файлы воркспейса", "/workspace/repos": "Репозитории", "/CLAUDE.md": "CLAUDE.md"};
-const ABOUT = {"/CLAUDE.md": "правила воркспейса", "/agent/PROMPT.md": "что делает", "/agent/agent.yaml": "настройки"};
+const ABOUT = {"/workspace/files": "общие файлы", "/workspace/repos": "репозитории", "/workspace/secrets": "пароли", "/workspace/staff": "агенты", "/workspace/CLAUDE.md": "правила воркспейса",
+  "/CLAUDE.md": "правила воркспейса", "/agent/PROMPT.md": "что делает", "/agent/agent.yaml": "настройки"};
 const kb = n => n < 1024 ? `${n} Б` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} КБ` : `${(n / (1 << 20)).toFixed(1)} МБ`;
 const roOf = path => path === "workspace.yaml" ? false : FILES.find(f => "ro" in f && (path === f.path || path.startsWith(f.path + "/")))?.ro ?? true;
 const icon = n => /\.md$/i.test(n) ? "📝" : IMG.test(n) ? "🖼" : /\.pdf$/i.test(n) ? "📕" : /\.ya?ml$/i.test(n) ? "⚙️" : /\.py$/i.test(n) ? "🐍" : "📄";
@@ -855,20 +865,22 @@ async function fop(body) {
   if (!r.ok) throw new Error(d.note || r.status);
   return d;
 }
+const hid = f => /\/\.[^/]*$/.test(f.path);
 let asked = 0;
 async function loadFiles() {
+  sessionStorage.setItem("unfold", JSON.stringify([...unfold]));
   const n = ++asked, open = [...unfold].filter(([, on]) => on).map(([path]) => ["open", path]);
   const files = await fetch(`/api/files/${owner()}?${new URLSearchParams(open)}`).then(r => r.json()), kids = {};
   if (n !== asked) return;  // уже запрошен список новее
   FILES = files;
   for (const f of files) if (!("ro" in f)) (kids[f.path.slice(0, f.path.lastIndexOf("/"))] ??= []).push(f);
-  for (const k of Object.values(kids)) k.sort((a, b) => !!b.dir - !!a.dir);  // папки выше файлов, внутри — по имени
+  for (const k of Object.values(kids)) k.sort((a, b) => hid(a) - hid(b) || !!b.dir - !!a.dir);  // папки, файлы, в конце скрытое; внутри — по имени
   const rows = [], walk = (f, depth) => {
     const root = "ro" in f, ro = roOf(f.path), open = unfold.get(f.path) ?? f.path === "/agent";
     const name = root ? NAMES[f.path] || f.path : f.path.slice(f.path.lastIndexOf("/") + 1);
     const b = el("button", f.dir ? "dir" : ""); b.dataset.path = b.title = f.path; b.style.setProperty("--d", depth);
     b.classList.toggle("sel", f.path === vf?.path);
-    b.innerHTML = `<span>${f.dir ? (open ? "▾ 📁" : "▸ 📁") : icon(name)} ${esc(name)}${ABOUT[f.path] ? `<small>${ABOUT[f.path]}</small>` : ""}</span>` +
+    b.innerHTML = `<span>${f.dir ? (open ? "▾ 📁" : "▸ 📁") : icon(name)} ${esc(name)}${ABOUT[f.path] && !(root && f.dir) ? `<small>${ABOUT[f.path]}</small>` : ""}</span>` +
       (f.dir ? "" : `<span class=size>${f.size ? kb(f.size) : "пусто"}</span>`) + (root && ro ? `<span class=size>🔒 только чтение</span>` : "") + DOTS;
     rows.push(b);
     if (f.dir && open) for (const k of kids[f.path] || []) walk(k, depth + 1);
@@ -881,6 +893,8 @@ async function loadFiles() {
     for (const k of kids[r.path] || []) walk(k, 0);
   } else roots.sort((a, b) => !!b.dir - !!a.dir).forEach(f => walk(f, 0));
   $("tree").replaceChildren(...rows);
+  const [w, last] = JSON.parse(sessionStorage.getItem("file") || "[]");
+  if (docked() && !vf && w === ws) view(last);  // вернулись в «Файлы» или обновили страницу
 }
 $("tree").onclick = e => {
   const b = e.target.closest("[data-path]"), path = b?.dataset.path;
@@ -912,7 +926,7 @@ $("fmenu").onclick = async e => {
     if (op === "rm") {
       if (!confirm(`Удалить ${path} насовсем?`)) return;
       await fop({op, path});
-      if (vf) { vf.dirty = false; closeView(); }  // удалён из своего окна
+      if (vf && `${vf.path}/`.startsWith(`${path}/`)) { sessionStorage.removeItem("file"); hideView(); }  // удалён открытый или его папка
     } else {
       const name = prompt(op === "new" ? `Новый файл в ${path}` : `Новая папка в ${path}`)?.trim();
       if (!name) return;
@@ -923,14 +937,16 @@ $("fmenu").onclick = async e => {
   loadFiles();
 };
 
-// Окно файла поверх всего: картинка, PDF, текст с правкой; md — вёрстка или исходник.
+// Файл: в «Файлах» на широком экране — рядом с деревом, иначе окном поверх всего. Картинка, PDF, текст с правкой; md — вёрстка или исходник.
 let vf = null;  // открытый файл: path, ro, version (null — обрезан или двоичный), dirty
+const docked = () => !narrow() && full() && dtab === "files";
 async function view(path) {
   if (vf?.dirty && !confirm("Есть несохранённая правка. Открыть другой файл без неё?")) return;
   const ro = roOf(path), kind = IMG.test(path) ? "img" : /\.pdf$/i.test(path) ? "pdf" : "text";
   vf = {path, ro, version: null, dirty: false};
   $("vname").textContent = path.slice(path.lastIndexOf("/") + 1); $("vnote").textContent = ""; $("vact").hidden = true;
-  if (!$("view").open) $("view").showModal();
+  if (docked()) sessionStorage.setItem("file", JSON.stringify([ws, path]));
+  if (!$("view").open) { (docked() ? $("dcols") : document.body).append($("view")); $("view")[docked() ? "show" : "showModal"](); }
   for (const b of $("tree").querySelectorAll("[data-path]")) b.classList.toggle("sel", b.dataset.path === path);
   if (kind !== "text") {
     const m = el(kind === "img" ? "img" : "iframe"); m.src = fileUrl(path, `&raw=1&t=${Date.now()}`);
@@ -971,11 +987,17 @@ async function vsave() {
   } catch (err) { $("vnote").textContent = `✗ ${err.message}`; }
 }
 function closeView() {
-  if (vf?.dirty && !confirm("Есть несохранённая правка. Закрыть без неё?")) return;
+  if (vf?.dirty && !confirm("Есть несохранённая правка. Закрыть без неё?")) return false;
+  hideView();
+}
+function hideView() {
   vf = null; $("view").close(); $("vbody").replaceChildren();  // PDF и картинка — из памяти
   for (const b of $("tree").querySelectorAll(".sel")) b.classList.remove("sel");
 }
 $("vclose").onclick = closeView;
+// Уход в другой раздел или воркспейс от файла рядом с деревом: с правкой — спросить.
+addEventListener("click", e => { if (vf?.dirty && e.target.closest("button[data-part], [data-ws], #new, #wsadd") && closeView() === false) e.stopPropagation(); }, true);
+onbeforeunload = e => { if (vf?.dirty) e.preventDefault(); };
 $("view").oncancel = e => { e.preventDefault(); closeView(); };  // Esc
 // Свайп вправо на телефоне — кнопка ← верхнего экрана; сдвиг рисует браузер (::view-transition-old).
 let sw = null;
