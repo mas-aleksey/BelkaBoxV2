@@ -448,7 +448,8 @@ async def thread_rows(chats: set[str], waits: dict) -> list[dict]:
         session, error = r.pop("session"), r.pop("error")
         # прогон упал до сессии — вместо «…» первая строка ошибки
         r["title"] = r["title"] or (not session and error and error.split("\n")[0][:80]) or await asyncio.to_thread(title, r["agent"], session, r["agent"] in chats, r["status"] == "running")
-        r["note"] = r["status"] == "error" and error and error.split("\n")[0][:80] or r["note"]
+        note = r["status"] == "error" and error and error.split("\n")[0][:80] or r["note"]
+        r["note"] = None if note == r["title"] else note
         r["status"] = status(r, waits)
     return rows
 
@@ -484,6 +485,7 @@ async def pump(r: web.StreamResponse, tid: int) -> None:
             try:
                 c = agents.load(name)
                 defaults[name] = {"title": c["title"], "model": c["model"], "effort": c["effort"], "workspace": ws, "chat": live.is_chat(c),
+                                  "retention_days": c["retention_days"],
                                   "cron": c["cron"], "mail": bool(c["mail"]), "error": failing.get(f"agent-{name}"),
                                   "now": flows.now(name), "today": 0 if c["main"] else today.get(f"agent-{name}", 0)}
             except Exception as e:  # кривой agent.yaml одного агента — не повод ронять панель
