@@ -39,7 +39,7 @@
   /* Страница агента — карточками: слева настройки и статистика, справа файлы; узко — друг под другом. */
   #dcols { flex: 1; overflow: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 14px; align-content: start; align-items: start;
     padding: 16px max(16px, 100% - 1380px) 16px 16px; background: light-dark(#eef0f2, Canvas) }
-  #dbody { display: grid; gap: 14px } .full #dbody { max-width: 660px }
+  #dbody { display: grid; gap: 14px }
   #dbody > *, #tree { padding: 12px 14px; background: light-dark(#fff, #202226); border: 1px solid #8884; border-radius: 8px; box-shadow: 0 1px 2px #0002 }
   #tree { margin: 0; padding: 6px 0 }
   dialog { width: min(1100px, 94vw); height: 90vh; padding: 0; color: inherit; background: Canvas; border: 1px solid #8886 }
@@ -119,7 +119,7 @@
   #dbody table { width: 100%; border-collapse: collapse; font-size: 12px }
   #dbody td, #dbody th { padding: 4px 0; border-bottom: 1px solid #8883; text-align: right } #dbody td:first-child { text-align: left }
   #dbody p { margin: 6px 0 12px } #dbody .rows div:first-child, #dbody tr:last-child td { border: 0 }
-  #dbody:has(.run) { display: contents }  /* карточки скрипта — как у агента: описание слева, история справа */
+  #dbody:has(.run), .full #dbody { display: contents }  /* карточки скрипта и настроек — в ряд, у агента — столбцом рядом с файлами */
   .run { display: flex; gap: 12px; padding: 7px 0; border-bottom: 1px solid #8883; color: inherit; text-decoration: none } .run:last-child { border: 0 }
   a.run:hover { background: #8882 } .run time { white-space: nowrap; font-variant-numeric: tabular-nums; opacity: .65 } .run span { flex: 1; min-width: 0; overflow-wrap: anywhere }
   /* Доска: один список карточек, важное сверху; на широком экране карточки группы встают в ряд. */
@@ -542,14 +542,15 @@ async function loadWs() {
   const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`, d = LIST.defaults[w] || {};  // d — главный агент
   const top = (k, v) => `<button data-top=${k} data-old="${esc(v)}" title="поменять">${esc(v)} ✎︎</button>`;
   const pick = (k, v, all) => `<select data-main=${k}>${[...new Set([...all, v])].map(o => `<option value="${esc(o)}"${o === v ? " selected" : ""}>${esc(named(o))}</option>`).join("")}</select>`;
-  $("dbody").innerHTML = (s.error ? `<p class=note>✗ ${esc(s.error)}</p><dl class=rows>` : `<dl class=rows>` + row("Иконка", top("icon", s.icon)) + row("Название", top("title", s.title)) +
-    row("Почта", esc(s.mail.join(", ")) || "нет") +
-    row("Telegram", s.chat ? `<a href="https://t.me/c/${String(s.chat).slice(4)}/1" target=_blank>открыть чат ↗</a>` : "нет") +
-    (s.browser ? row("Браузер", `<a href="/${w}/browser" target=_blank>открыть ↗</a>`) : "") +
-    (d.model ? row("Модель главного", pick("model", d.model, ["fable", "opus", "sonnet", "haiku"])) +
-      row("Усилие главного", pick("effort", d.effort || "medium", ["low", "medium", "high", "xhigh", "max"])) +
-      row("Имя главного", `<button data-nick title="поменять">${esc(d.title)} ✎︎</button>`) + row("Хранить его разговоры", keep(d.retention_days)) : "")) +
-    row("Все настройки", `<button data-wsyaml title="агентам не виден, правят человек и ассистент">workspace.yaml ✎︎</button>`) + `</dl>`;
+  const card = (name, rows) => `<div><div class=cap>${name}</div><dl class=rows>${rows.join("")}</dl></div>`;
+  put("dbtns", `<button data-wsyaml title="все настройки; агентам не виден, правят человек и ассистент">workspace.yaml ✎︎</button>`);
+  put("dbody", s.error ? `<div>⚠ ${esc(s.error)}</div>` : card("Воркспейс", [row("Название", top("title", s.title)), row("Иконка", top("icon", s.icon))]) +
+    (d.model ? card("Главный агент", [row("Имя", `<button data-nick title="поменять">${esc(d.title)} ✎︎</button>`),
+      row("Модель", pick("model", d.model, ["fable", "opus", "sonnet", "haiku"])),
+      row("Усилие", pick("effort", d.effort || "medium", ["low", "medium", "high", "xhigh", "max"])), row("Хранить разговоры", keep(d.retention_days))]) : "") +
+    card("Подключено", [row("Почта", esc(s.mail.join(", ")) || "нет"),
+      row("Telegram", s.chat ? `<a href="https://t.me/c/${String(s.chat).slice(4)}/1" target=_blank>открыть чат ↗</a>` : "нет"),
+      row("Браузер", s.browser ? `<a href="/${w}/browser" target=_blank>открыть ↗</a>` : "нет")]));
 }
 // Правка одной строки настроек, остальное — как было; кривой итог сервер откатит сам.
 async function saveYaml(path, edit) {
