@@ -121,20 +121,19 @@
   #dbody td, #dbody th { padding: 4px 0; border-bottom: 1px solid #8883; text-align: right } #dbody td:first-child { text-align: left }
   #dbody p { margin: 0 0 16px }
   /* Доска: один список карточек, важное сверху; на широком экране карточки группы встают в ряд. */
-  #board { flex: 1; overflow: auto; padding: 14px 14px 76px; background: Canvas }
+  #board { flex: 1; overflow: auto; padding: 14px 14px 76px; background: light-dark(#eef0f2, Canvas) }
   #board[hidden] { display: none }
   #board .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 8px; margin-bottom: 20px }
-  #board .wait button { opacity: .75 } #board .slim button > span { display: none } #board .slim small { margin-top: 3px }
+  #board .slim button > span { display: none } #board .slim small { margin-top: 3px }
   #board h4 { display: flex; gap: 8px; align-items: center; margin: 2px 4px 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em }
   #board h4::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: oklch(.65 var(--c, .15) var(--hue, 0)) } #board h4 span { opacity: .55 }
   #board summary { margin: 2px 4px 10px; font-size: 13px; opacity: .7; cursor: pointer }
   #board button { display: flex; flex-direction: column; align-items: stretch; width: 100%; padding: 9px 10px; text-align: left; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere;
-    background: Canvas; border: 1px solid #8884; border-radius: 8px; box-shadow: 0 1px 2px #0002 }
-  #board button:hover { border-color: #8889 }
-  #board button b { display: block; font-size: 14px } #board button > span { display: block; opacity: .75 } #board button > span::first-letter { text-transform: uppercase }
+    background: light-dark(#fff, #202226); border: 1px solid #8884; border-left: 4px solid oklch(.68 var(--c, .16) var(--hue, 0)); border-radius: 8px; box-shadow: 0 1px 2px #0002 }
+  #board button:hover { background: light-dark(#f8f9fa, #292b30) }
+  #board button b { display: block; font-size: 14px } #board button > span { display: block } #board button > span::first-letter { text-transform: uppercase }
   #board small { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: 11.5px } #board em { margin-left: auto; font-style: normal; opacity: .6 }
   #board i { padding: 1px 6px; border-radius: 5px; font-style: normal; background: #8883 } #board i.hot { background: #c93c37; color: #fff }
-  #board [data-done] { margin: -8px -9px -8px -4px; padding: 8px 10px; font-size: 14px; background: none }
   /* «+» — новый разговор: внизу меню, на телефоне кружок над ним. */
   #new { width: 44px; height: 44px; margin: auto auto 10px; padding: 0; border: 0; border-radius: 50%; font-size: 24px; line-height: 1; color: #fff; background: #2e9e4a }
   #win { grid-column: 1/-1 !important; grid-row: 1/-1 !important }
@@ -182,7 +181,7 @@
     <div id="board"></div>
     <div class="logbox" id="logbox"><div class="pin" id="pin" hidden></div><div class="log" id="log"><div id="msgs"></div><div id="live" class="msg assistant" hidden></div><div id="wait" class="msg note" hidden>агент работает…</div><div id="err" class="msg" hidden style="color:#e55;white-space:pre-wrap"></div></div><button class="down" id="down" type="button" hidden title="к последнему ответу">↓</button></div>
     <div class="queue" id="queue" hidden></div>
-    <div id="ask" hidden><span>❓ Агент ждёт ответа. Напишите ему, а если ответ не нужен — уберите.</span><button id="done">✓ Убрать</button></div>
+    <div id="ask" hidden><span></span><button id="done">✓ В готово</button></div>
     <form id="form"><div class="clips" id="clips" hidden></div><div class="field"><textarea id="text" rows="1"></textarea></div>
       <div class="bar">
         <label class="clip" title="приложить файлы">+<input type="file" id="file" multiple></label>
@@ -233,14 +232,13 @@ const day = ts => { const d = new Date(ts), t = new Date(); t.setHours(0, 0, 0, 
   return n === 0 ? "Сегодня" : n === 1 ? "Вчера" : n <= (t.getDay() + 6) % 7 ? "На этой неделе"
     : d.toLocaleDateString("ru", {month: "long"}) + (d.getFullYear() === t.getFullYear() ? "" : ` ${d.getFullYear()}`); };
 const state = t => t.status === "queued" ? "в очереди" : ago(t.updated_at);
-const asks = t => t.status === "need_human" && !t.pending;  // с карточкой — ждёт решения по ней, а не «убрать»
-const done = id => api(`/api/threads/${id}/done`, {}).catch(() => alert("не сохранилось"));
+const ASK = {need_human: "❓ Агент ждёт ответа", waiting: "Ждём других", error: "Сломалось"};  // строка над вводом с кнопкой «В готово»
 const nick = a => LIST.defaults?.[a]?.title || a;  // имя агента для человека: title из настроек
 const ticket = t => t.key && !t.title.toLowerCase().includes(t.key.toLowerCase()) ? t.key : "";  // ключ, если название его не повторяет
 const label = t => `${ticket(t)} ${t.title}`.trim();
 // Полоса и слово — только у разговора, где что-то происходит; строкой ниже — на чём остановились.
-const mark = t => broken(t) ? ["Сломалось", 25] : waits(ws).includes(t) ? ["Нужен ты", 85] : later(t) ? ["Позже", 250]
-  : ["running", "queued", "waiting"].includes(t.status) ? ["Идёт", 150] : null;
+const mark = t => broken(t) ? ["Сломалось", 25] : waits(ws).includes(t) ? ["Нужен ты", 85] : later(t) ? ["Позже", 300]
+  : t.status === "waiting" ? ["Ждём других", 250] : ["running", "queued"].includes(t.status) ? ["Идёт сейчас", 150] : null;
 function row(t) {
   const m = mark(t), sub = [m && `<b>${m[0]}</b>`, esc(t.note || "")].filter(Boolean).join(" · ");
   const box = part !== "sys" && !t.pending && !["running", "queued", "need_human", "waiting"].includes(t.status);
@@ -266,7 +264,7 @@ const team = () => LIST.agents.filter(a => LIST.defaults[a]?.workspace === ws).s
 // пока не открыли), подошедший срок и агент, который не запускается. Дело со сроком дальше двух недель — «Позже», не сейчас.
 // Отсюда «Нужен ты» на доске и числа у агентов и воркспейсов.
 const dueIn = (t, n) => t.due && t.due <= new Date(Date.now() + n * 864e5).toLocaleDateString("sv");  // sv — ГГГГ-ММ-ДД
-const later = t => asks(t) && t.due && !dueIn(t, 14);
+const later = t => t.status === "need_human" && !t.pending && t.due && !dueIn(t, 14);
 const due = has => [...LIST.agents.filter(a => has(a) && LIST.defaults[a].error), ...LIST.threads.filter(t => has(t.agent) && !t.archived &&
   (t.pending > 0 || (t.status === "need_human" && !later(t)) || (t.status === "waiting" && dueIn(t, 0)) || (t.status === "error" && (t.key || unread(t)))))];
 const waits = w => due(a => LIST.defaults[a]?.workspace === w);
@@ -335,8 +333,9 @@ function groups() {
   const hot = waits(ws), mine = LIST.threads.filter(t => LIST.defaults[t.agent]?.workspace === ws && !t.archived && !hot.includes(t));
   const order = x => broken(x) ? "" : x.due || "9", sort = xs => xs.sort((a, b) => order(a).localeCompare(order(b)));
   return [["Нужен ты", "--hue:85", "", sort(hot)],
-    ["Идёт", "--hue:150", "wait", sort(mine.filter(t => t.status === "waiting" || (t.key && ["running", "queued"].includes(t.status))))],
-    ["Позже", "--hue:250", "slim", sort(mine.filter(later))],
+    ["Идёт сейчас", "--hue:150", "", mine.filter(t => t.key && ["running", "queued"].includes(t.status))],
+    ["Ждём других", "--hue:250", "", sort(mine.filter(t => t.status === "waiting"))],
+    ["Позже", "--hue:300", "slim", sort(mine.filter(later))],
     ["Готово", "--c:0", "slim", mine.filter(t => t.key && t.status === "ok" && Date.now() - new Date(t.updated_at) < 3 * 864e5)]];
 }
 function boardCard(x) {
@@ -344,8 +343,7 @@ function boardCard(x) {
   if (!x.id) return `<button data-chip="${esc(x)}"><b>${esc(nick(x))}</b><span>${esc(LIST.defaults[x].error.slice(0, 120))}</span><small>${tag("не запускается", 1)}</small></button>`;
   const due = x.status !== "ok" && x.due;
   return `<button data-id="${x.id}"><b>${x.status === "running" ? "<span class=live title=работает>●</span> " : ""}${esc(x.title)}</b><span>${esc(x.note || "")}</span><small>${tag(broken(x) && "сломалось", 1)}${tag(x.pending > 0 && "⚑ нужно решение")}` +
-    `${tag(due && `до ${due.slice(8)}.${due.slice(5, 7)}`, due && new Date(due) - Date.now() < 3 * 864e5)}${tag(ticket(x))}<em>${esc(nick(x.agent))} · ${state(x)}</em>` +
-    `${asks(x) || x.status === "waiting" || (broken(x) && !x.pending) ? `<i data-done="${x.id}" title="в готовые">✓</i>` : ""}</small></button>`;
+    `${tag(due && `до ${due.slice(8)}.${due.slice(5, 7)}`, due && new Date(due) - Date.now() < 3 * 864e5)}${tag(ticket(x))}<em>${esc(nick(x.agent))} · ${state(x)}</em></small></button>`;
 }
 function drawBoard() {
   const on = part === "board" && !cur;
@@ -353,14 +351,14 @@ function drawBoard() {
   if (cur || !LIST.workspaces) return;
   head();
   if (!on) return;
-  const open = $("board").querySelector("details")?.open, cards = (cls, xs) => `<div class="cards ${cls}">${xs.map(boardCard).join("")}</div>`;
+  const open = $("board").querySelector("details")?.open, cards = (hue, cls, xs) => `<div class="cards ${cls}" style="${hue}">${xs.map(boardCard).join("")}</div>`;
   $("board").innerHTML = groups().filter(g => g[3].length).map(([name, hue, cls, xs]) => name !== "Готово"
-    ? `<h4 style="${hue}">${name}<span>${xs.length}</span></h4>${cards(cls, xs)}`
-    : `<details${open ? " open" : ""}><summary>${name} за 3 дня: ${xs.length}</summary>${cards(cls, xs)}</details>`).join("") || "<div class=none>Задач нет</div>";
+    ? `<h4 style="${hue}">${name}<span>${xs.length}</span></h4>${cards(hue, cls, xs)}`
+    : `<details${open ? " open" : ""}><summary>${name} за 3 дня: ${xs.length}</summary>${cards(hue, cls, xs)}</details>`).join("") || "<div class=none>Задач нет</div>";
 }
 $("board").onclick = e => {
-  const d = e.target.closest("[data-done]"), r = e.target.closest("[data-id]"), c = e.target.closest("[data-chip]");
-  if (d) done(d.dataset.done); else if (r) open(+r.dataset.id); else if (c) { chip = c.dataset.chip; go("agents"); wsDrawer("agent"); }
+  const r = e.target.closest("[data-id]"), c = e.target.closest("[data-chip]");
+  if (r) open(+r.dataset.id); else if (c) { chip = c.dataset.chip; go("agents"); wsDrawer("agent"); }
 };
 function drawPick() {  // выпадашка карточки: агенты или скрипты, по вкладке
   const sys = dtab === "sys", list = sys ? scripts().map(s => [s.name, s.title]) : team().map(a => [a, nick(a)]);
@@ -525,7 +523,7 @@ function connect() {
     if (t.status !== "running") $("live").hidden = true;
     $("wait").hidden = t.status !== "running" || d.starting || !$("live").hidden;
     $("text").placeholder = t.status === "running" ? "" : d.hint;
-    $("ask").hidden = !asks({...t, pending: d.actions.some(a => a.status === "pending")});
+    $("ask").firstChild.textContent = ASK[t.status] || ""; $("ask").hidden = !ASK[t.status] || d.actions.some(a => a.status === "pending");
     $("win").classList.remove("stopping");
     $("win").classList.toggle("busy", t.status === "running");
     drawQueue(d.queued || []);
@@ -1040,7 +1038,7 @@ $("win").ondrop = e => {
   e.preventDefault(); $("win").classList.remove("drop");
   if (!$("form").hidden) attach([...e.dataTransfer.files]);
 };
-$("done").onclick = () => done(cur);
+$("done").onclick = () => api(`/api/threads/${cur}/done`, {}).catch(() => alert("не сохранилось"));
 $("stop").onclick = () => $("win").classList.add("stopping") || api(`/api/threads/${cur}/stop`, {});
 $("form").onsubmit = async e => {
   e.preventDefault();
