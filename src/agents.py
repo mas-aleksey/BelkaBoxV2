@@ -730,6 +730,28 @@ async def agent_tasks(ctx: dict, args: dict) -> list:
                            "WHERE agent = %s AND key IS NOT NULL AND status <> 'ok' ORDER BY updated_at DESC", target)
 
 
+@gateway.tool(None, "Прислать человеку файл в Telegram: в личку или тему, куда уходят твои ответы. До 50 МБ. "
+              "path — полный путь в твоей папке: /workspace у главного, /state и другие у фонового агента; "
+              "из /tmp сначала скопируй туда. caption — подпись, до 1024 знаков.",
+              {"path": {"type": "string"}, "caption": {"type": "string"}})
+async def send_file(ctx: dict, args: dict) -> dict:
+    import flows
+    import tg
+
+    a, path = load(ctx["agent"]), str(args.get("path") or "")
+    dirs = {"/workspace": root(a["workspace"])} if a["main"] else {p: d for p, (d, _) in folders(a).items()}
+    f = next((d / path[len(p) + 1:] for p, d in dirs.items() if path.startswith(p + "/")), None)
+    # та же граница, что у панели: «..» и симлинк наружу отдали бы чужой файл
+    if not f or not any(f.resolve().is_relative_to(d.resolve()) for d in dirs.values()) or not f.is_file():
+        raise ValueError(f"нет файла {path!r}, доступны папки: {', '.join(dirs)}")
+    if f.stat().st_size > 50_000_000:
+        raise ValueError("файл больше 50 МБ, Telegram его не примет")
+    if not (thread := await flows.topic(ctx["agent"])):
+        raise ValueError("Telegram не подключён, назови человеку путь: файл откроется в панели")
+    await tg.send_file(ctx["agent"], thread, f, str(args.get("caption") or ""))
+    return {"sent": path}
+
+
 def deny(ctx: dict, msg: str):
     gateway.audit.warning("отказ %s: %s", ctx["agent"], msg)
     raise gateway.Denied(msg)

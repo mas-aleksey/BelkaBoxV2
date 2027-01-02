@@ -54,12 +54,12 @@ async def protocol():
         assert r.status == 202  # уведомление ответа не ждёт
     # Инструменты раздела видны и вызываются только с правом на него.
     names = [[t["name"] for t in (await rpc(t, "tools/list"))["result"]["tools"]] for t in (bare, mail)]
-    assert names[0] == ["whoami"] and "read_message" in names[1] and "list_chats" not in names[1], names
+    assert names[0] == ["whoami", "send_file"] and "read_message" in names[1] and "list_chats" not in names[1], names
     err, text = await tool(bare, "read_message", account="gmail")
     assert err and "PermissionDenied" in text, text
     err, text = await tool(mail, "whoami")
     me = json.loads(text)
-    assert me["agent"] == "m" and me["tools"]["всем"] == ["whoami"] and set(me["tools"]) == {"всем", "mail"}, me
+    assert me["agent"] == "m" and me["tools"]["всем"] == ["whoami", "send_file"] and set(me["tools"]) == {"всем", "mail"}, me
     gateway.revoke(mail)
     await rpc(mail, "tools/list", status=401)
 

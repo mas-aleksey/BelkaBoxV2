@@ -6,6 +6,9 @@ import box
 from aiohttp import web
 from box import CALLS, FILES, GROUP, OWNER, REFUSE, said, tell, until
 
+import agents
+import gateway
+
 ASKED, SESSION, ANSWER, VOICE = [], [], ["ответ"], ["купи хлеб"]
 box.write("home/workspace.yaml", "admin: true\nmain: {model: opus}\n")
 box.agent("home", "bot")
@@ -70,6 +73,34 @@ async def message(**to):
     assert not ASKED
 
 
+async def files(thread):
+    """Файл от агента: главный — в личку, фоновый — в свою тему; чужое, наружу и слишком большое — отказ."""
+    main, bot = gateway.issue("home", {}), gateway.issue("bot", {})
+    sent = lambda: [c for c in CALLS if c["method"] == "sendDocument"]
+    state = agents.load("bot")["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    box.write("home/workspace/files/отчёт.txt", "итог")
+    box.write("home/workspace/secret.txt", "главному")
+    (state / "a.csv").write_text("1")
+    for token, path, to in ((main, "/workspace/files/отчёт.txt", {"chat_id": str(OWNER)}), (bot, "/state/a.csv", {"chat_id": str(GROUP), "message_thread_id": str(thread)}),
+                            (bot, "/workspace/files/отчёт.txt", {"chat_id": str(GROUP), "message_thread_id": str(thread)})):
+        err, text = await box.tool(token, "send_file", path=path, caption="вот")
+        assert not err, text
+        c = sent()[-1]
+        assert to.items() <= c.items() and c["caption"] == "вот", c
+        name, data = c[c["document"].removeprefix("attach://")]
+        assert name == path.rsplit("/", 1)[1] and data == ("1" if "csv" in name else "итог").encode(), (name, data)
+    box.write("shop/workspace/x.txt", "чужое")
+    (box.WS / "home/workspace/files/link").symlink_to(box.WS / "shop/workspace/x.txt")
+    with open(box.WS / "home/workspace/files/big", "wb") as f:
+        f.truncate(50_000_001)
+    for token, path in ((main, "/workspace/files/link"), (main, "/workspace/../../shop/workspace/x.txt"), (main, "/workspace/нет"), (main, "/workspace/files"),
+                        (main, "/workspace/files/big"), (main, "/etc/passwd"), (bot, "/workspace/secret.txt"), (bot, "/workspace/files/../secret.txt")):
+        err, text = await box.tool(token, "send_file", path=path)
+        assert err and ("нет файла" in text or "50 МБ" in text), (path, text)
+    assert len(sent()) == 3
+
+
 async def test():
     box.model = model
     box.routes.append(web.post("/whisper/v1/audio/transcriptions", whisper))
@@ -88,6 +119,7 @@ async def test():
     del SESSION[:-1]
     await message(chat=GROUP, thread=thread)
     assert len(set(SESSION)) == 1, SESSION
+    await files(thread)
 
     # /new в личке — новый разговор; реплай на старое сообщение — в тот, где оно было.
     tell("первый")

@@ -17,8 +17,8 @@ import aiohttp
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
-from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReactionTypeEmoji,
-                           ReplyParameters)
+from aiogram.types import (CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+                           ReactionTypeEmoji, ReplyParameters)
 from dbos import DBOS
 
 import actions
@@ -85,6 +85,11 @@ async def post(agent: str, thread: int, text: str, reply_to: int | None = None) 
             m = await bot.send_message(text=render.plain(html), **kw)
         ids.append(m.message_id)
     return ids
+
+
+async def send_file(agent: str, thread: int, f: Path, caption: str) -> None:
+    """ponytail: номер сообщения в разговор не пишется, реплай на файл идёт в последний разговор темы."""
+    await bot.send_document(document=FSInputFile(f), caption=caption or None, request_timeout=300, **dest(agent, thread))
 
 
 VERDICTS = {"approve": "Одобрить", "edit": "Поправить", "reject": "Отклонить"}

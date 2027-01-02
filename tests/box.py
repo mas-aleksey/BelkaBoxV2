@@ -193,7 +193,8 @@ _ids = itertools.count(100)
 
 
 async def _tg(r: web.Request) -> web.Response:
-    method, d = r.match_info["method"], {k: v for k, v in (await r.post()).items()}
+    method, d = r.match_info["method"], {k: (v.filename, v.file.read()) if hasattr(v, "file") else v
+                                          for k, v in (await r.post()).items()}
     if method == "getUpdates":
         try:
             return web.json_response({"ok": True, "result": [await asyncio.wait_for(_updates.get(), 20)]})
@@ -205,7 +206,7 @@ async def _tg(r: web.Request) -> web.Response:
     CALLS.append({"method": method, "id": int(d.get("message_id") or n), **d})
     msg = {"message_id": n, "date": 0, "chat": {"id": int(d.get("chat_id", 0)), "type": "supergroup"}, "text": d.get("text")}
     return web.json_response({"ok": True, "result": {
-        "getMe": {"id": 1, "is_bot": True, "first_name": "b", "username": "b"}, "sendMessage": msg, "editMessageText": msg,
+        "getMe": {"id": 1, "is_bot": True, "first_name": "b", "username": "b"}, "sendMessage": msg, "sendDocument": msg, "editMessageText": msg,
         "editMessageReplyMarkup": msg, "createForumTopic": {"message_thread_id": n, "name": "t", "icon_color": 0},
         "getFile": {"file_id": d.get("file_id"), "file_unique_id": "u", "file_path": d.get("file_id")}}.get(method, True)})
 
