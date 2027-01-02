@@ -117,7 +117,8 @@
   #board .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 8px; margin-bottom: 20px }
   #board .wait button { opacity: .75 } #board .slim button > span { display: none } #board .slim small { margin-top: 3px }
   #board h4 { display: flex; gap: 8px; align-items: center; margin: 2px 4px 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em }
-  #board h4::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: oklch(.65 var(--c, .15) var(--hue, 0)) } #board h4 span { opacity: .55 }
+  #board h4::before, .mark::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: oklch(.65 var(--c, .15) var(--hue, 0)) } #board h4 span { opacity: .55 }
+  .mark { --c: .15; display: flex; gap: 5px; align-items: center; margin-top: 3px; font-size: 11px; opacity: .75 } .mark::before { width: 7px; height: 7px }
   #board summary { margin: 2px 4px 10px; font-size: 13px; opacity: .7; cursor: pointer }
   #board button { display: flex; flex-direction: column; align-items: stretch; width: 100%; padding: 9px 10px; text-align: left; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere;
     background: Canvas; border: 1px solid #8884; border-radius: 8px; box-shadow: 0 1px 2px #0002 }
@@ -228,13 +229,13 @@ const done = id => api(`/api/threads/${id}/done`, {}).catch(() => alert("не с
 const nick = a => LIST.defaults?.[a]?.title || a;  // имя агента для человека: title из настроек
 const ticket = t => t.key && !t.title.toLowerCase().includes(t.key.toLowerCase()) ? t.key : "";  // ключ, если название его не повторяет
 const label = t => `${ticket(t)} ${t.title}`.trim();
-const row = t => `<button data-id="${t.id}" class="${t.id === cur ? "open" : ""}${t.status === "running" ? " busy" : ""}" title="#${t.id} · ${esc(t.status)}">` +
+const row = (t, [name, hue] = []) => `<button data-id="${t.id}" class="${t.id === cur ? "open" : ""}${t.status === "running" ? " busy" : ""}" title="#${t.id} · ${esc(t.status)}">` +
   `<i class=ctx></i><span class=meta><span class=rename data-name="${t.id}" title="переименовать">✎︎</span>${t.live || t.status === "running" ? `<b class=live title="${t.status === "running" ? "работает" : "процесс жив: ответ сразу"}">●</b>` : ""}<span class=ago>${state(t)}</span></span><span class=tt>` +
-  `${t.pending > 0 ? "⚑ " : t.status === "need_human" ? "❓ " : t.status === "error" ? "⚠ " : ""}` +
-  `${esc(label(t).length > 42 ? label(t).slice(0, 42) + "…" : label(t))}</span></button>`;
+  `${t.pending > 0 ? "⚑ " : t.status === "error" ? "⚠ " : ""}` +
+  `${esc(label(t).length > 42 ? label(t).slice(0, 42) + "…" : label(t))}</span>${name ? `<small class=mark style="${hue}">${name}</small>` : ""}</button>`;
 
 // Список раздела: чаты — разговоры главного; агенты и скрипты — они сами и под ними разговоры выбранного.
-// Задачи с доски в разговорах не повторяются.
+// У разговора с карточкой на доске — метка её группы.
 const unread = t => seen[t.id] !== t.updated_at;
 const daily = c => { const m = /^(\d+) (\d+) \* \* \*$/.exec(c); return m && `ежедневно в ${m[2].padStart(2, "0")}:${m[1].padStart(2, "0")}`; };
 const sec = (key, title, n, body) => `<div class="box ${key}"><div class=sec><span>${title} · ${n}</span>` +
@@ -272,7 +273,7 @@ function drawList() {
   if (!all.includes(chip)) chip = main[0] || "";
   const sys = scripts();
   if (!sys.some(s => s.name === fsys)) fsys = null;
-  const job = part === "sys" && sys.find(s => s.name === fsys), who = part === "agents" ? chip : main[0], tasks = boarded();
+  const job = part === "sys" && sys.find(s => s.name === fsys), who = part === "agents" ? chip : main[0], marks = new Map(groups().flatMap(([name, hue, , xs]) => xs.map(t => [t.id, [name, hue]])));
   document.body.dataset.part = part;
   document.body.classList.toggle("solo", solo()); document.body.classList.toggle("root", part === "board" && !cur);
   $("ws").innerHTML = ids.map(w => { const {title, icon} = spaces[w], n = waits(w).length;
@@ -290,15 +291,15 @@ function drawList() {
     `<button data-part=${p}${p === on ? " class=on" : ""}><svg viewBox="0 0 24 24">${ICON[p]}</svg>${name}${mark}</button>`).join("");
   // У скрипта — журнал запусков: был разговор — его строка, не было — чем кончилось.
   const rows = job ? job.runs.map(r => { const t = LIST.threads.find(t => t.id === r.thread);
-    return [r.started, t ? row(t) : `<div class=run title="${esc(when(r.started))}"><span>${r.status === "error" ? "⚠ " : ""}${esc(r.text)}</span><span class=ago>${ago(r.started)}</span></div>`]; })
-    : LIST.threads.filter(t => part !== "sys" && t.agent === who && !scriptOf(t) && !tasks.has(t.id)).map(t => [t.updated_at, row(t)]);
+    return [r.started, t ? row(t, marks.get(t.id)) : `<div class=run title="${esc(when(r.started))}"><span>${r.status === "error" ? "⚠ " : ""}${esc(r.text)}</span><span class=ago>${ago(r.started)}</span></div>`]; })
+    : LIST.threads.filter(t => part !== "sys" && t.agent === who && !scriptOf(t)).map(t => [t.updated_at, row(t, marks.get(t.id))]);
   let last = "";
   $("list").innerHTML =
     (part === "agents" ? sec("agents", "Агенты", all.length + (busy ? ` · <i class=live title="работают сейчас">● ${busy}</i>` : ""), all.map(agentRow).join("")) : "") +
     (part === "sys" ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join("")) : "") +
     `<div class="box chats">` +
     (rows.map(([ts, html]) => (day(ts) !== last ? `<div class=day>${last = day(ts)}</div>` : "") + html).join("")
-     || `<div class=none>${job ? "запусков нет" : LIST.threads.some(t => t.agent === who && tasks.has(t.id)) ? "все задачи на доске" : "разговоров нет"}</div>`) + "</div>";
+     || `<div class=none>${job ? "запусков нет" : "разговоров нет"}</div>`) + "</div>";
   $("dname").textContent = !solo() || full() ? {info: "Настройки", agent: "Агент", files: "Файлы", sys: "Скрипт"}[dtab] : job ? job.title : nick(chip);
   drawPick(); drawBoard();
 }
@@ -315,9 +316,8 @@ function groups() {
   return [["Нужен ты", "--hue:85", "", sort(hot)],
     ["Идёт", "--hue:150", "wait", sort(mine.filter(t => t.status === "waiting" || (t.key && ["running", "queued"].includes(t.status))))],
     ["Позже", "--hue:250", "slim", sort(mine.filter(later))],
-    ["Готово за 3 дня", "", "slim", mine.filter(t => t.key && t.status === "ok" && Date.now() - new Date(t.updated_at) < 3 * 864e5)]];
+    ["Готово", "--c:0", "slim", mine.filter(t => t.key && t.status === "ok" && Date.now() - new Date(t.updated_at) < 3 * 864e5)]];
 }
-const boarded = () => new Set(groups().flatMap(g => g[3]).filter(t => t.key).map(t => t.id));
 function boardCard(x) {
   const tag = (text, hot) => text ? `<i${hot ? " class=hot" : ""}>${esc(text)}</i>` : "";
   if (!x.id) return `<button data-chip="${esc(x)}"><b>${esc(nick(x))}</b><span>${esc(LIST.defaults[x].error.slice(0, 120))}</span><small>${tag("не запускается", 1)}</small></button>`;
@@ -333,9 +333,9 @@ function drawBoard() {
   head();
   if (!on) return;
   const open = $("board").querySelector("details")?.open, cards = (cls, xs) => `<div class="cards ${cls}">${xs.map(boardCard).join("")}</div>`;
-  $("board").innerHTML = groups().filter(g => g[3].length).map(([name, hue, cls, xs]) => hue
+  $("board").innerHTML = groups().filter(g => g[3].length).map(([name, hue, cls, xs]) => name !== "Готово"
     ? `<h4 style="${hue}">${name}<span>${xs.length}</span></h4>${cards(cls, xs)}`
-    : `<details${open ? " open" : ""}><summary>${name}: ${xs.length}</summary>${cards(cls, xs)}</details>`).join("") || "<div class=none>Задач нет</div>";
+    : `<details${open ? " open" : ""}><summary>${name} за 3 дня: ${xs.length}</summary>${cards(cls, xs)}</details>`).join("") || "<div class=none>Задач нет</div>";
 }
 $("board").onclick = e => {
   const d = e.target.closest("[data-done]"), r = e.target.closest("[data-id]"), c = e.target.closest("[data-chip]");
@@ -436,7 +436,7 @@ function go(p) {
 const home = () => go("board");
 $("new").onclick = () => { go("chats"); if (narrow()) document.body.classList.add("folded"); $("text").focus(); };
 // В каком разделе живёт разговор; открытый с доски остаётся на ней.
-const place = t => part === "board" && groups().some(g => g[3].includes(t)) ? part : scriptOf(t) ? "sys" : boarded().has(t.id) ? "board"
+const place = t => part === "board" && groups().some(g => g[3].includes(t)) ? part : scriptOf(t) ? "sys"
   : part === "agents" || !isMain(t.agent) ? "agents" : "chats";
 function start() {  // первый список: доска или разговор из ссылки
   const t = LIST.threads.find(t => t.id === cur), w = LIST.defaults[t?.agent]?.workspace;
