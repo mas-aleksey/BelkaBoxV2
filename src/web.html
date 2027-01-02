@@ -95,7 +95,6 @@
   #list .item { display: flex; gap: 8px; align-items: center; padding: 6px 10px 6px 18px }
   #list .item.on { background: #8883 }
   .item .nm { flex: 1 }
-  #list .run { display: flex; gap: 8px; padding: 6px 10px; opacity: .6 } #list .run span:first-child { flex: 1 } .run .ago { font-size: 11px }
   .item small { display: block; font-size: 11px; opacity: .55 }
   .item .st { font-size: 11px; opacity: .6 } .item .st[data-id] { color: #2e9e4a; opacity: 1; font-weight: 600 }
   #ask { display: flex; gap: 10px; align-items: center; padding: 6px 14px; border-top: 1px solid #8883; background: #c9a22733 } #ask span { flex: 1 }
@@ -120,6 +119,9 @@
   #dbody table { width: 100%; border-collapse: collapse; font-size: 12px }
   #dbody td, #dbody th { padding: 4px 0; border-bottom: 1px solid #8883; text-align: right } #dbody td:first-child { text-align: left }
   #dbody p { margin: 6px 0 12px } #dbody .rows div:first-child, #dbody tr:last-child td { border: 0 }
+  #dbody:has(.run) { display: contents }  /* карточки скрипта — как у агента: описание слева, история справа */
+  .run { display: flex; gap: 12px; padding: 7px 0; border-bottom: 1px solid #8883; color: inherit; text-decoration: none } .run:last-child { border: 0 }
+  a.run:hover { background: #8882 } .run time { white-space: nowrap; font-variant-numeric: tabular-nums; opacity: .65 } .run span { flex: 1; min-width: 0; overflow-wrap: anywhere }
   /* Доска: один список карточек, важное сверху; на широком экране карточки группы встают в ряд. */
   #board { flex: 1; overflow: auto; padding: 14px 14px 76px; background: light-dark(#eef0f2, Canvas) }
   #board[hidden] { display: none }
@@ -239,7 +241,7 @@ const mark = t => broken(t) ? ["Сломалось", 25] : waits(ws).includes(t)
   : t.status === "waiting" ? ["Ждём других", 250] : ["running", "queued"].includes(t.status) ? ["Идёт сейчас", 150] : null;
 function row(t) {
   const m = mark(t), sub = [m && `<b>${m[0]}</b>`, esc(t.note || "")].filter(Boolean).join(" · ");
-  const box = part !== "sys" && !t.pending && !["running", "queued", "need_human", "waiting"].includes(t.status);
+  const box = !t.pending && !["running", "queued", "need_human", "waiting"].includes(t.status);
   const dot = t.status === "running" ? "<b class=live title='идёт сейчас'>●</b>"
     : part === "chats" && t.status !== "queued" && !t.archived && unread(t) ? "<b class='live new' title='готово, не прочитано'>●</b>" : "";
   return `<button data-id="${t.id}" class="talk${t.id === cur ? " open" : ""}${m ? " hot" : ""}"${m ? ` style="--hue:${m[1]}"` : ""} title="#${t.id} · ${esc(label(t))}">` +
@@ -248,7 +250,7 @@ function row(t) {
     `<i data-name="${t.id}" title="переименовать">✎︎</i>${box ? `<i data-box="${t.id}" title="${t.archived ? "вернуть из архива" : "в архив"}">${t.archived ? "↩︎" : `<svg viewBox="0 0 24 24">${ICON.box}</svg>`}</i>` : ""}</span></button>`;
 }
 
-// Список раздела: чаты — разговоры главного; агенты и скрипты — они сами и под ними разговоры выбранного.
+// Список раздела: чаты — разговоры главного; агенты — они сами и под ними разговоры выбранного; скрипты — только они, история в карточке.
 // Архив — свёрнут внизу.
 const unread = t => seen[t.id] !== t.updated_at;
 const daily = c => { const m = /^(\d+) (\d+) \* \* \*$/.exec(c); return m && `ежедневно в ${m[2].padStart(2, "0")}:${m[1].padStart(2, "0")}`; };
@@ -287,7 +289,7 @@ function drawList() {
   if (!(part === "agents" ? crew : all).includes(chip)) chip = (part === "agents" ? crew : main)[0] || "";
   const sys = scripts();
   if (!sys.some(s => s.name === fsys)) fsys = null;
-  const job = part === "sys" && sys.find(s => s.name === fsys), who = part === "agents" ? chip : main[0];
+  const who = part === "agents" ? chip : main[0];
   document.body.dataset.part = part;
   document.body.classList.toggle("solo", solo()); document.body.classList.toggle("root", part === "board" && !cur);
   $("ws").innerHTML = ids.map(w => { const {title, icon} = spaces[w], n = waits(w).length;
@@ -295,28 +297,23 @@ function drawList() {
   if (LIMS !== ws) { loadLimits(LIMS = ws); $("ws").querySelector(".on")?.scrollIntoView({inline: "center", block: "nearest"}); }
   const hot = waits(ws), on = full() && PANES.includes(dtab) ? dtab : part;
   const sysRow = s => { const r = s.last;
-    return `<button class="item${s === job ? " on" : ""}" data-sys="${esc(s.name)}"><span class=nm>${esc(s.title)}<small>${esc(daily(s.cron) || s.cron)}` +
-      `${s.status === "PAUSED" ? " · ⏸ пауза" : ""}</small></span><span class=st>${r ? `${{skipped: "пусто", error: "ошибка"}[r.status] || esc(r.status)} ${ago(r.started)}` : ""}</span><span class=g>⚙</span></button>`; };
+    return `<button class="item${s.name === fsys ? " on" : ""}" data-sys="${esc(s.name)}"><span class=nm>${esc(s.title)}<small>${esc(daily(s.cron) || s.cron)}` +
+      `${s.status === "PAUSED" ? " · ⏸ пауза" : ""}</small></span><span class=st>${r ? `${r.status === "skipped" ? "пусто" : RUN[r.status]} ${ago(r.started)}` : ""}</span></button>`; };
   const busy = as => LIST.threads.filter(t => t.status === "running" && as.includes(t.agent)).length;
   const dot = (bad, live) => bad ? `<i class="dot bad" title="есть сломанное"></i>` : live ? `<i class=dot title="работает сейчас"></i>` : "";
   $("parts").innerHTML = [main.length && ["chats", "Чаты", dot(0, busy(main))], ["board", "Доска", hot.length ? `<i class=cnt>${hot.length}</i>` : ""],
     all.length && ["agents", "Агенты", dot(hot.some(x => broken(x) && crew.includes(x.agent || x)), busy(crew))], sys.length && ["sys", "Скрипты", dot(sys.some(s => s.last?.status === "error"))],
     main.length && ["files", "Файлы", ""], ["info", "Настройки", ""]].filter(Boolean).map(([p, name, mark]) =>
     `<button data-part=${p}${p === on ? " class=on" : ""}><svg viewBox="0 0 24 24">${ICON[p]}</svg>${name}${mark}</button>`).join("");
-  // У скрипта — журнал запусков: был разговор — его строка, не было — чем кончилось.
-  const talks = job || part === "sys" ? [] : LIST.threads.filter(t => t.agent === who && !scriptOf(t)), old = talks.filter(t => t.archived);
-  const rows = job ? job.runs.map(r => { const t = LIST.threads.find(t => t.id === r.thread);
-    return [r.started, t ? row(t) : `<div class=run title="${esc(when(r.started))}"><span>${r.status === "error" ? "⚠ " : ""}${esc(r.text)}</span><span class=ago>${ago(r.started)}</span></div>`]; })
-    : talks.filter(t => !t.archived).map(t => [t.updated_at, row(t)]);
+  const talks = LIST.threads.filter(t => t.agent === who && !scriptOf(t)), old = talks.filter(t => t.archived);
   let last = "";
   const open = $("list").querySelector("details")?.open;
   $("list").innerHTML =
     (part === "agents" ? sec("agents", "Агенты", crew.length + (busy(crew) ? ` · <i class=live title="работают сейчас">● ${busy(crew)}</i>` : ""), crew.map(agentRow).join("")) : "") +
-    (part === "sys" ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join("")) : "") +
-    `<div class="box chats">` +
-    (rows.map(([ts, html]) => (day(ts) !== last ? `<div class=day>${last = day(ts)}</div>` : "") + html).join("")
-     || `<div class=none>${job ? "запусков нет" : "разговоров нет"}</div>`) +
-    (old.length ? `<details${open ? " open" : ""}><summary class=day>Архив · ${old.length}</summary>${old.map(row).join("")}</details>` : "") + "</div>";
+    (part === "sys" ? sec("sys", "Скрипты", sys.length, sys.map(sysRow).join("")) : `<div class="box chats">` +
+    (talks.filter(t => !t.archived).map(t => (day(t.updated_at) !== last ? `<div class=day>${last = day(t.updated_at)}</div>` : "") + row(t)).join("")
+     || "<div class=none>разговоров нет</div>") +
+    (old.length ? `<details${open ? " open" : ""}><summary class=day>Архив · ${old.length}</summary>${old.map(row).join("")}</details>` : "") + "</div>");
   drawBoard();
 }
 const PANES = ["files", "info"], full = () => document.body.classList.contains("full");  // эти два раздела — поверх окна: закрыл — оно на месте
@@ -423,7 +420,7 @@ $("nav").onclick = async e => {
     const gear = e.target.closest(".g");
     if (cur && !gear && !narrow()) enter(null, main());  // вместо разговора — карточка
     select(c ? c.dataset.chip : chip, y ? y.dataset.sys : fsys);
-    if (gear || solo()) wsDrawer(c ? "agent" : "sys");
+    if (gear || y || solo()) wsDrawer(c ? "agent" : "sys");
     else if (narrow()) $("list").querySelector(".item.on").scrollIntoView({behavior: "smooth"});  // разговоры — ниже
   }
 };
@@ -630,7 +627,7 @@ const put = (id, html) => {  // то же самое не трогать: сле
   const b = el("div"); b.innerHTML = html;
   if (b.innerHTML !== $(id).innerHTML) $(id).replaceChildren(...b.childNodes);
 };
-function jobCard(name, rows, sc, last, work, now, about = "", stats) {
+function jobCard(name, rows, sc, last, work, now, extra, about) {
   const paused = sc?.status === "PAUSED", k = job();
   const run = r =>  // есть разговор — итог в нём, нет — итог здесь
     link(r, when(r.started) + ({need_human: " · ждал человека", error: " · ошибка"}[r.status] || "") + (r.tags || []).map(t => ` · ${esc(t)}`).join("") + (r.thread ? "" : ` · ${esc(r.text)}`));
@@ -639,10 +636,10 @@ function jobCard(name, rows, sc, last, work, now, about = "", stats) {
   const [text, act] = {check: ["■ Остановить", "stop"], work: ["■ Остановить", "stop"], stop: ["останавливаю…"], limit: ["▶ Запустить"]}[now?.stage]
     || (k in STARTS ? ["запускаю…"] : sc ? ["▶ Запустить", "run"] : []);
   const state = now ? [link(now, `<i class=live>●</i> ${STAGE[now.stage]} · ${dur({started: now.since, finished: Date.now()})}`)]
-    : [sc && (paused ? "⏸ на паузе" : sc.next ? `следующий ${soon(sc.next)}` : "по новому письму"), last && `последний ${run(last)}`];
+    : [sc && (paused ? "⏸ на паузе" : sc.next ? `следующий ${soon(sc.next)}` : "по новому письму"), last && !about && `последний ${run(last)}`];
   if (work && work.started !== last.started) rows.push(["С работой", run(work)]);
   put("dname", `${name}<small>${state.filter(Boolean).join(" · ")}</small>`);
-  put("dbody", `<div><div class=cap>Настройки</div>${about}<dl class=rows>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl></div>` + statsTable(stats));
+  put("dbody", `<div><div class=cap>${about ? "Что делает" : "Настройки"}</div>${about || ""}<dl class=rows>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl></div>` + extra);
   put("dbtns", (sc ? `<button data-a="${paused ? "resume" : "pause"}">${paused ? "▶ Включить" : "⏸ Пауза"}</button>` : "") +
     (text ? `<button ${act ? `data-a=${act}` : "disabled"} title="${act === "stop" ? "следующий запуск возьмёт ту же работу" : "разовый прогон вне очереди, пауза остаётся"}">${text}</button>` : ""));
 }
@@ -656,7 +653,7 @@ async function loadAgent() {
   jobCard(`<button data-nick title="поменять">${esc(nick(a))} ✎︎</button>`, [["Модель", esc(named(s.model)) + (s.effort ? " · " + esc(s.effort) : "")],
     ["Хранить разговоры", keep(s.retention_days)],
     ["Запуск", s.cron ? `<code>${esc(s.cron)}</code>` : s.mail.length ? `почта: ${esc(s.mail.join(", "))}` : s.resident ? "постоянный" : "по запросу"]],
-    s.schedule, s.last, s.work, LIST.defaults[a]?.now, "", s.stats);
+    s.schedule, s.last, s.work, LIST.defaults[a]?.now, statsTable(s.stats));
 }
 $("drawer").onclick = async e => {
   const a = e.target.closest("[data-id]"), b = e.target.closest("[data-a]"), k = job();
@@ -684,8 +681,14 @@ async function loadSys() {
 }
 function loadJob() {
   const s = SYS.find(x => x.name === fsys); if (!s) return;
-  jobCard(esc(s.title), [["Запуск", esc(daily(s.cron) || s.cron)]], s, s.last, null, null, `<p>${esc(s.about)}</p>`);
+  jobCard(esc(s.title), [["Запуск", esc(daily(s.cron) || s.cron)]], s, s.last, null, null, runLog(s.runs), `<p>${esc(s.about)}</p>`);
 }
+// История скрипта: когда, чем кончилось; разговор запуска ещё хранится — строка его открывает.
+const RUN = {ok: "✓", skipped: "–", need_human: "⚑", error: "⚠"};
+const runLog = runs => `<div><div class=cap>История</div>${runs.map(r => {
+  const line = `<time>${when(r.started)}</time><span>${RUN[r.status]} ${esc(r.text)}</span>`;
+  return LIST.threads.some(t => t.id === r.thread) ? `<a class=run href="#${r.thread}" data-id="${r.thread}">${line}→</a>` : `<div class=run>${line}</div>`;
+}).join("") || "<p class=run>запусков нет</p>"}</div>`;
 let tick = 0;
 setInterval(() => {
   if (shown("agent")) loadAgent();
