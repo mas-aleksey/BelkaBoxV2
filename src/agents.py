@@ -10,6 +10,7 @@
       CLAUDE.md              # инструкции всем: главному — как проектный, остальным — --append-system-prompt
       files/                 # файлы проектов: у фоновых агентов — /workspace/files, только на чтение
       repos/                 # общий рабочий каталог команды: /workspace/repos, фоновым — по полю repos
+      secrets/<тема>/.env    # пароли главного, фоновым не видны
       staff/                 # служебное
         claude/              # CLAUDE_CONFIG_DIR главного: сессии; CLAUDE.md — его инструкции
         agents/<имя>/        # фоновый: agent.yaml, PROMPT.md, preflight.py, .env; в LXC — /agent, только чтение
@@ -585,7 +586,7 @@ def plan(a: dict, acc: dict, token: str) -> dict:
     if a["effort"]:
         flags += ["--effort", a["effort"]]
     if a["main"]:
-        flags += ["--add-dir", BOX]
+        flags += ["--add-dir", BOX, "--append-system-prompt", Path(__file__).with_name("workspace.md").read_text()]
         if not a["resident"]:
             files |= {f"{BOX}/.claude/skills/{f.relative_to(SKILLS)}": f.read_bytes()
                       for f in SKILLS.rglob("*") if f.is_file()}

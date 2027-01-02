@@ -11,6 +11,7 @@
 
 import asyncio
 import logging
+import time
 from contextlib import nullcontext
 from contextvars import Context
 from datetime import UTC, datetime, timedelta
@@ -328,7 +329,7 @@ async def purge_step() -> None:
 async def purge_work() -> str:
     """Ночная очистка: разговоры без движения дольше retention_days агента, кроме архива, ждущих человека
     или других (need_human, waiting) и с нерешёнными действиями; тем же сроком файлы сессий, у которых разговора нет;
-    затем история DBOS и журнал расписаний."""
+    затем история DBOS, журнал расписаний и снимки браузера старше недели."""
     days = {n: c["retention_days"] for n, c in agents.configs().items()}
     gone = []
     for r in await actions.q("SELECT DISTINCT agent FROM threads"):  # и агенты, чьей папки уже нет
@@ -344,8 +345,12 @@ async def purge_work() -> str:
                                           load_output=False, status=["SUCCESS", "ERROR", "CANCELLED"])
     await DBOS.delete_workflows_async([w.workflow_id for w in old])
     await actions.q("DELETE FROM runs WHERE started < now() - interval '31 days'")  # на журнале — сводка в карточке агента
-    text = (f"удалено: разговоров {len(gone)}, сессий без разговора {len(lost)}, запусков {len(old)}"
-            if gone or lost or old else "удалять было нечего")
+    shots = [f for f in agents.WS.resolve().glob("*/workspace/.playwright-mcp/*")  # папку пишет агент: ссылки пропускаем
+             if f.resolve() == f and f.is_file() and f.stat().st_mtime < time.time() - 7 * 86400]
+    for f in shots:
+        f.unlink()
+    text = (f"удалено: разговоров {len(gone)}, сессий без разговора {len(lost)}, запусков {len(old)}, снимков браузера {len(shots)}"
+            if gone or lost or old or shots else "удалять было нечего")
     log.info("очистка: %s", text)
     return text
 

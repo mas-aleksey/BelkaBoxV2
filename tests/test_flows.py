@@ -260,7 +260,7 @@ async def delegation():
     assert echo["text"].startswith("Инструкция echo\n\nЗадача от агента w:\nпроверь письмо"), echo["text"]
     # Главный работает во всей папке воркспейса, скилл коробки — только у него.
     assert main["cwd"] == "/workspace" and main["env"]["CLAUDE_CONFIG_DIR"] == "/workspace/staff/claude"
-    assert flag(main, "--add-dir") == "/opt/box" and "--append-system-prompt" not in main["argv"]
+    assert flag(main, "--add-dir") == "/opt/box" and "files/uploads/" in flag(main, "--append-system-prompt")
     # С ключом — в разговор задачи: нет его — заводится, есть — продолжается, и видно, от кого текст.
     token = gateway.issue("job", {"agents": {"can_ask": ["echo", "w"]}})
     for text in ("письмо 1", "письмо 2"):
@@ -425,10 +425,16 @@ async def cleaning():
     memory = write("w/workspace/staff/states/echo/.claude/projects/-agent/memory/m.md", "")
     sub = write(f"w/workspace/staff/states/echo/.claude/projects/-agent/{old[0]}/sub.jsonl", "")
     await actions.q("UPDATE runs SET started = now() - interval '40 days' WHERE name = 'agent-probe'")
+    shot, new_shot, outside = [write(f, "") for f in ("w/workspace/.playwright-mcp/a.png", "w/workspace/.playwright-mcp/b.png",
+                                                      "other/workspace/files/c.png")]
+    for f in (shot, outside):
+        os.utime(f, (time.time() - 8 * 86400,) * 2)
+    (link := new_shot.with_name("link.png")).symlink_to(outside)
     flows.HISTORY = timedelta(0)
     await api("POST", "/api/schedules/purge", json={"action": "run"})
     done, = await until(lambda: actions.q("SELECT * FROM runs WHERE name = 'purge'"))
     assert done["status"] == "ok" and "разговоров 2, сессий без разговора 1" in done["text"], done
+    assert (shot.exists(), new_shot.exists(), link.exists()) == (False, True, True)
     left = {r["session"] for r in await actions.q("SELECT session FROM threads")}
     for (sid, f), stays in ((old, 0), (fresh, 1), (kept, 1), (asks, 1), (waits, 1), (card, 1), (ghost, 0), (ghost_new, 1)):
         assert (sid in left, f.exists()) == (stays, stays), (sid, stays)
