@@ -444,13 +444,12 @@ async def thread_rows(chats: set[str], waits: dict) -> list[dict]:
         "WHERE p.session = t.session AND p.status = 'pending') AS pending "
         "FROM threads t WHERE t.status IN ('need_human', 'waiting') OR t.archived OR t.agent = ANY(%s) OR t.id IN (SELECT id FROM threads ORDER BY updated_at DESC LIMIT 200) "
         "OR t.session IN (SELECT session FROM pending_actions WHERE status = 'pending') ORDER BY t.updated_at DESC", list(chats))
-    warm = {c.tid for pool in live.POOL.values() for c in pool if c.proc}  # процесс жив — ответ сразу
     for r in rows:
         session, error = r.pop("session"), r.pop("error")
         # прогон упал до сессии — вместо «…» первая строка ошибки
         r["title"] = r["title"] or (not session and error and error.split("\n")[0][:80]) or await asyncio.to_thread(title, r["agent"], session, r["agent"] in chats, r["status"] == "running")
         r["note"] = r["status"] == "error" and error and error.split("\n")[0][:80] or r["note"]
-        r["live"], r["status"] = r["id"] in warm, status(r, waits)
+        r["status"] = status(r, waits)
     return rows
 
 

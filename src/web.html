@@ -96,12 +96,12 @@
   .item .st { font-size: 11px; opacity: .6 } .item .st[data-id] { color: #2e9e4a; opacity: 1; font-weight: 600 }
   #ask { display: flex; gap: 10px; align-items: center; padding: 6px 14px; border-top: 1px solid #8883; background: #c9a22733 } #ask span { flex: 1 }
   #list .item .g { opacity: .6; font-size: 20px; line-height: 1; margin: -6px -10px -6px -4px; padding: 8px 10px } #list .item .g:hover { opacity: 1 }
-  #list .live { font-size: 11px; margin-right: 0 }
+  #list .live { font-size: 14px; margin-right: 0 } .live.new { color: #f07800 }
   #list .chats { border: 0; background: none }
   #list .talk { display: flex; gap: 8px; align-items: center; border-left: 4px solid transparent }
   #list .hot { border-left-color: oklch(.68 .16 var(--hue)) } #list .talk.open { background: #8883; box-shadow: none }
   .tt { flex: 1; min-width: 0 } .tt span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
-  .tt small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; font-size: 12px; color: color-mix(in srgb, CanvasText 65%, transparent) } .hot small b { color: oklch(.6 .15 var(--hue)) } [data-part=chats] .new .tt > span { font-weight: 600 }
+  .tt small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; font-size: 12px; color: color-mix(in srgb, CanvasText 65%, transparent) } .hot small b { color: oklch(.6 .15 var(--hue)) }
   #list .talk .meta { float: none; display: flex; align-items: center; margin: 0; opacity: 1 } .talk .ago { opacity: .5 }
   .talk i { width: 28px; margin: -6px 0; font: 15px/32px system-ui; text-align: center; opacity: .5 } .talk i:hover { opacity: 1 }
   @media (hover: hover) { .talk:not(:hover) i, #list .talk:hover .ago { display: none } }
@@ -243,9 +243,11 @@ const mark = t => broken(t) ? ["Сломалось", 25] : waits(ws).includes(t)
 function row(t) {
   const m = mark(t), sub = [m && `<b>${m[0]}</b>`, esc(t.note || "")].filter(Boolean).join(" · ");
   const box = part !== "sys" && !t.pending && !["running", "queued", "need_human", "waiting"].includes(t.status);
-  return `<button data-id="${t.id}" class="talk${t.id === cur ? " open" : ""}${m ? " hot" : ""}${unread(t) && t.status !== "running" ? " new" : ""}"${m ? ` style="--hue:${m[1]}"` : ""} title="#${t.id} · ${esc(label(t))}">` +
+  const dot = t.status === "running" ? "<b class=live title='идёт сейчас'>●</b>"
+    : part === "chats" && t.status !== "queued" && !t.archived && unread(t) ? "<b class='live new' title='готово, не прочитано'>●</b>" : "";
+  return `<button data-id="${t.id}" class="talk${t.id === cur ? " open" : ""}${m ? " hot" : ""}"${m ? ` style="--hue:${m[1]}"` : ""} title="#${t.id} · ${esc(label(t))}">` +
     `<span class=tt><span>${esc(label(t))}</span>${sub ? `<small>${sub}</small>` : ""}</span>` +
-    `<span class=meta>${t.live || t.status === "running" ? `<b class=live title="${t.status === "running" ? "работает" : "процесс жив: ответ сразу"}">●</b>` : ""}<span class=ago>${state(t)}</span>` +
+    `<span class=meta>${dot}<span class=ago>${state(t)}</span>` +
     `<i data-name="${t.id}" title="переименовать">✎︎</i>${box ? `<i data-box="${t.id}" title="${t.archived ? "вернуть из архива" : "в архив"}">${t.archived ? "↩︎" : "▣︎"}</i>` : ""}</span></button>`;
 }
 
@@ -657,7 +659,7 @@ async function loadAgent() {
   if (a !== chip || !shown("agent")) return;
   if (!s) { $("dbody").textContent = LIST.defaults[a]?.error; return; }  // кривой agent.yaml: панель отдаёт 500 без JSON
   jobCard([["Название", `<button data-nick title="поменять">${esc(nick(a))} ✎︎</button>`], ["Модель", esc(named(s.model)) + (s.effort ? " · " + esc(s.effort) : "")],
-    ["Хранить разговоры", `<select data-keep=${s.retention_days} title="после последнего сообщения; ждущие вас не удаляются">${[...new Set([1, 3, 7, 14, 30, 45, 59, s.retention_days])].sort((a, b) => a - b).map(n => `<option value=${n}${n === s.retention_days ? " selected" : ""}>${days(n)}</option>`).join("")}</select>`],
+    ["Хранить разговоры", `<select data-keep=${s.retention_days} title="после последнего сообщения; ждущие вас и архивные не удаляются">${[...new Set([1, 3, 7, 14, 30, 45, 59, s.retention_days])].sort((a, b) => a - b).map(n => `<option value=${n}${n === s.retention_days ? " selected" : ""}>${days(n)}</option>`).join("")}</select>`],
     ["Запуск", s.cron ? `<code>${esc(s.cron)}</code>` : s.mail.length ? `почта: ${esc(s.mail.join(", "))}` : s.resident ? "постоянный" : "по запросу"]],
     s.schedule, s.last, s.work, LIST.defaults[a]?.now, "", s.stats);
 }
