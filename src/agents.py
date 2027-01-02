@@ -69,6 +69,7 @@ MCP_URL = f"http://{GATEWAY}:{gateway.PORT}/mcp"
 RESIDENT = bool(shutil.which("claude"))
 RESIDENT_MCP = f"http://localhost:{gateway.PORT}/mcp"
 LIMITS = {"max_turns": 30, "timeout_sec": 900, "memory_mb": 512}
+DAILY = "0 8 * * *"  # разбор дня главного по умолчанию, daily.py; cron: "" — выключен
 RETENTION, CLAUDE_KEEP = 14, 60  # дней: по умолчанию; своя чистка claude — позже любой нашей
 # Скиллы коробки, главным: claude находит их по --add-dir /opt/box. У resident они в его образе.
 SKILLS, BOX = Path("/opt/box/.claude/skills"), "/opt/box"  # в образе коробки; в контейнере агента
@@ -206,7 +207,7 @@ def workspace(ws: str) -> dict:
         main: {model: sonnet, permissions: {agents: {can_ask: ["*"]}}}
                                       # главный агент — поля agent.yaml; нет ключа — главного нет.
                                       # Чат воркспейса, живые процессы в keep-<ws>, limits.memory_mb — на процесс.
-                                      # trigger: {cron: "0 8 * * *"} — разбор дня: сам записывает важное, см. daily.py
+                                      # разбор дня в 8:00 — сам записывает важное, см. daily.py; trigger: {cron: ""} — выключить
         admin: true                   # только у ассистента: его главному — личка бота. Есть claude в образе
                                       # коробки — он resident: работает рядом с оркестратором, без границ, см. RESIDENT
         access: work                  # доступ к модели ACCESS_WORK_* из .env коробки, см. access();
@@ -312,7 +313,7 @@ def load(name: str) -> dict:
             if not within(vals or [], pats):
                 raise ValueError(f"{src}: {what} {vals} шире воркспейса {ws}: {pats}")
     return {"title": str(cfg.get("title") or name), "model": cfg.get("model", "haiku"), "effort": cfg.get("effort"), "retention_days": keep,
-            "parallel": parallel, "access": w["access"], "network": w["network"], "cron": (cfg.get("trigger") or {}).get("cron"),
+            "parallel": parallel, "access": w["access"], "network": w["network"], "cron": (cfg.get("trigger") or {}).get("cron", DAILY if main else None) or None,
             "mail": mail, "dm": dm, "resident": resident, "workspace": ws, "main": main, "repos": repos,
             "limits": limits, "permissions": perms, "notes": dirs,
             "dir": home, "state": state, "prompt": prompt}

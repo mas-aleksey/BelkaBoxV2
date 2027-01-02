@@ -104,6 +104,10 @@ def main_agent():
     write("t/workspace.yaml", "main: {}")
     q = agents.load("t")
     assert not q["resident"] and not q["dm"] and list(agents.plan(q, agents.access(None), "t")["disks"]) == ["/workspace"]
+    assert q["cron"] == agents.DAILY  # разбор дня у главного по умолчанию
+    write("t/workspace.yaml", 'main: {trigger: {cron: ""}}')
+    assert agents.load("t")["cron"] is None
+    write("t/workspace.yaml", "main: {}")
     # Имя одно на коробку: главного фоновому не взять, у двух воркспейсов — выключены оба, у admin — его.
     d = agent("w", "adm")
     assert agents.index()["adm"] == "adm" and agents.load("adm")["main"]

@@ -393,7 +393,7 @@ async def timetable():
     f.write_text("model: haiku\n")
     shutil.rmtree(WS / "w/workspace/staff/agents/probe")
     flows.schedule_all()
-    assert set(await listing()) == {"agent-job", "purge"}
+    assert set(await listing()) == {"agent-job", "purge", "agent-w", "agent-other"}  # у главных — разбор дня
 
     # Кривой agent.yaml — ошибка хода в разговоре и в теме, а не молчание.
     t = (await actions.q("SELECT id FROM threads WHERE agent = 'echo' ORDER BY id DESC LIMIT 1"))[0]["id"]
