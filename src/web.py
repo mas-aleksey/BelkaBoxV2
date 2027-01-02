@@ -440,10 +440,10 @@ def status(t: dict, waits: dict) -> str:
 
 async def thread_rows(chats: set[str], waits: dict) -> list[dict]:
     rows = await actions.q(
-        "SELECT t.id, t.agent, t.session, t.title, t.key, t.note, t.due, t.error, t.status, t.updated_at, (SELECT count(*) FROM pending_actions p "
+        "SELECT t.id, t.agent, t.session, t.title, t.key, t.note, t.due, t.error, t.status, t.archived, t.updated_at, (SELECT count(*) FROM pending_actions p "
         "WHERE p.session = t.session AND p.status = 'pending') AS pending "
-        "FROM threads t WHERE t.status IN ('need_human', 'waiting') OR t.id IN (SELECT id FROM threads ORDER BY updated_at DESC LIMIT 200) "
-        "OR t.session IN (SELECT session FROM pending_actions WHERE status = 'pending') ORDER BY t.updated_at DESC")
+        "FROM threads t WHERE t.status IN ('need_human', 'waiting') OR t.archived OR t.agent = ANY(%s) OR t.id IN (SELECT id FROM threads ORDER BY updated_at DESC LIMIT 200) "
+        "OR t.session IN (SELECT session FROM pending_actions WHERE status = 'pending') ORDER BY t.updated_at DESC", list(chats))
     warm = {c.tid for pool in live.POOL.values() for c in pool if c.proc}  # процесс жив — ответ сразу
     for r in rows:
         session, error = r.pop("session"), r.pop("error")
@@ -608,6 +608,16 @@ async def done(req: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def archive(req: web.Request) -> web.Response:
+    """В архив и обратно (on). Идущий и ждущий кого-то разговор не убирается: про него забыли бы."""
+    on = bool((await body(req)).get("on"))
+    if not await actions.q("UPDATE threads t SET archived = %s WHERE id = %s AND NOT (%s AND (status IN ('running', 'need_human', 'waiting') OR EXISTS "
+                           "(SELECT 1 FROM pending_actions p WHERE p.session = t.session AND p.status = 'pending'))) RETURNING id",
+                           on, int(req.match_info["id"]), on):
+        return web.json_response({"note": "Разговор ещё идёт или чего-то ждёт"}, status=409)
+    return web.json_response({"ok": True})
+
+
 async def list_schedules(req: web.Request) -> web.Response:
     return web.json_response(await schedules.listing(), dumps=DUMPS)
 
@@ -704,6 +714,7 @@ def app() -> web.Application:
     a.router.add_post("/api/threads/{id}/stop", stop)
     a.router.add_post(r"/api/threads/{id:\d+}/title", rename)
     a.router.add_post(r"/api/threads/{id:\d+}/done", done)
+    a.router.add_post(r"/api/threads/{id:\d+}/archive", archive)
     a.router.add_post("/api/actions/{id}", act)
     a.router.add_get("/api/schedules", list_schedules)
     a.router.add_get("/api/agents/{name}", agent_info)

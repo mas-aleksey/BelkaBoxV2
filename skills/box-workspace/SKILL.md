@@ -79,7 +79,7 @@ effort: low
 limits: {max_turns: 30, timeout_sec: 900, memory_mb: 512}
 permissions: {}                 # инструменты: mail, calendar, telegram, pachca, paperless, notes, agents (can_ask), browser (allowed_domains или shared)
 repos: ro                       # нет — repos на запись
-retention_days: 14              # разговор без движения дольше — ночью удаляется
+retention_days: 14              # разговор без движения дольше — ночью удаляется, кроме архива
 parallel: 2                     # нет — прогоны по одному; ниже
 ```
 

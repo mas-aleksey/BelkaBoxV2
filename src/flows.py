@@ -326,13 +326,13 @@ async def purge_step() -> None:
 
 
 async def purge_work() -> str:
-    """Ночная очистка: разговоры без движения дольше retention_days агента, кроме ждущих человека
+    """Ночная очистка: разговоры без движения дольше retention_days агента, кроме архива, ждущих человека
     или других (need_human, waiting) и с нерешёнными действиями; тем же сроком файлы сессий, у которых разговора нет;
     затем история DBOS и журнал расписаний."""
     days = {n: c["retention_days"] for n, c in agents.configs().items()}
     gone = []
     for r in await actions.q("SELECT DISTINCT agent FROM threads"):  # и агенты, чьей папки уже нет
-        gone += await threads.delete("agent = %s AND status NOT IN ('need_human', 'waiting') AND updated_at < now() - %s * interval '1 day'",
+        gone += await threads.delete("agent = %s AND NOT archived AND status NOT IN ('need_human', 'waiting') AND updated_at < now() - %s * interval '1 day'",
                                      r["agent"], days.get(r["agent"], agents.RETENTION))
     for r in gone:
         agents.forget(r["agent"], r["session"])

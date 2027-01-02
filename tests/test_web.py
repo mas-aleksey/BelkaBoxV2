@@ -154,6 +154,16 @@ async def titles():
     await until(lambda: (row().get("status"), row().get("key"), row().get("note"), row().get("due"), row().get("title")) == ("waiting", "K-1", "ждёт апрува", "2030-01-15", "Моё"))
     await asyncio.sleep(1.5)
     assert row(), "ждущая задача пропала из списка"
+    # Архив: ждущий туда не уходит, новый ход возвращает; разговор главного виден и за пределами 200.
+    move = lambda on, code=200: api("POST", f"/api/threads/{tid}/archive", code, json={"on": on})
+    await move(True, 409)
+    await actions.q("UPDATE threads SET status = 'ok' WHERE id = %s", tid)
+    await until(lambda: row().get("status") == "ok")
+    for on in (True, False, True):
+        await move(on)
+        await until(lambda: row().get("archived") == on)
+    await threads.save(tid, "w", 0, None, "running")
+    assert not (await threads.get(tid))["archived"]
     await actions.q("DELETE FROM threads WHERE session IS NULL AND error IS NULL")
 
     # «✓» — в готовые; удаление — вместе с журналом, но не с нерешённой карточкой.

@@ -417,6 +417,8 @@ async def cleaning():
         return sid, f
     ids = iter(range(100))
     old, fresh, asks, waits = await talk("echo", 4), await talk("echo", 2), await talk("echo", 4, "need_human"), await talk("echo", 4, "waiting")
+    kept = await talk("echo", 4)
+    await actions.q("UPDATE threads SET archived = true WHERE session = %s", kept[0])
     card, lost, ghost, ghost_new = await talk("echo", 4), await talk("echo", 4, journal_only=True), await talk("gone", 20), await talk("gone", 10)
     await actions.q("INSERT INTO pending_actions (agent, tool, payload, summary, status, thread_id, session) "
                     "VALUES ('echo', 'send_telegram', '{}', 's', 'pending', 0, %s)", card[0])
@@ -428,7 +430,7 @@ async def cleaning():
     done, = await until(lambda: actions.q("SELECT * FROM runs WHERE name = 'purge'"))
     assert done["status"] == "ok" and "разговоров 2, сессий без разговора 1" in done["text"], done
     left = {r["session"] for r in await actions.q("SELECT session FROM threads")}
-    for (sid, f), stays in ((old, 0), (fresh, 1), (asks, 1), (waits, 1), (card, 1), (ghost, 0), (ghost_new, 1)):
+    for (sid, f), stays in ((old, 0), (fresh, 1), (kept, 1), (asks, 1), (waits, 1), (card, 1), (ghost, 0), (ghost_new, 1)):
         assert (sid in left, f.exists()) == (stays, stays), (sid, stays)
     assert not lost[1].exists() and not sub.exists() and memory.exists() and not await journal("probe") and await journal("job")
     assert {w.name for w in await flows.DBOS.list_workflows_async(status="SUCCESS")} == {"purge"}

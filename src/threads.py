@@ -25,6 +25,7 @@ SCHEMA = [
     "ALTER TABLE threads ADD COLUMN IF NOT EXISTS key text",
     "ALTER TABLE threads ADD COLUMN IF NOT EXISTS note text",  # title последнего итога: что с задачей сейчас
     "ALTER TABLE threads ADD COLUMN IF NOT EXISTS due date",  # срок к note
+    "ALTER TABLE threads ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false",  # убран человеком из списка
     "CREATE UNIQUE INDEX IF NOT EXISTS threads_key ON threads (agent, key)",
 ]
 
@@ -48,12 +49,12 @@ async def save(tid: int | None, agent: str, thread: int, session: str | None, st
                error: str | None = None, key: str | None = None,
                note: str | None = None, title: str | None = None, due: str | None = None) -> int:
     """error — текст ошибки хода; любой следующий save его стирает. key переходит к этому разговору; title — только в пустое;
-    due — срок ГГГГ-ММ-ДД, меняется вместе с note: нет в новом итоге — срока больше нет."""
+    due — срок ГГГГ-ММ-ДД, меняется вместе с note: нет в новом итоге — срока больше нет. Новый ход возвращает разговор из архива."""
     if key:  # прежний разговор задачи больше никого не ждёт
         await q("UPDATE threads SET key = NULL, status = CASE WHEN status = 'running' THEN status ELSE 'ok' END "
                 "WHERE agent = %s AND key = %s AND id <> %s", agent, key, tid or 0)
     if tid:
-        await q("UPDATE threads SET session = coalesce(%s, session), status = %s, error = %s, updated_at = now(), "
+        await q("UPDATE threads SET session = coalesce(%s, session), status = %s, error = %s, updated_at = now(), archived = false, "
                 "thread_id = CASE WHEN thread_id = 0 THEN %s ELSE thread_id END, key = coalesce(%s, key), "
                 "due = CASE WHEN %s::text IS NULL THEN due ELSE %s::date END, note = coalesce(%s, note), title = coalesce(title, %s) WHERE id = %s",
                 session, status, error, thread, key, note, due, note, title, tid)
