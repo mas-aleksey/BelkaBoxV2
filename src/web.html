@@ -315,6 +315,7 @@ function drawList() {
      || "<div class=none>разговоров нет</div>") +
     (old.length ? `<details${open ? " open" : ""}><summary class=day>Архив · ${old.length}</summary>${old.map(row).join("")}</details>` : "") + "</div>");
   drawBoard();
+  sessionStorage.setItem("place", JSON.stringify([ws, part, chip, fsys]));  // обновление страницы вернёт сюда
 }
 const PANES = ["files", "info"], full = () => document.body.classList.contains("full");  // эти два раздела — поверх окна: закрыл — оно на месте
 const ICON = {box: '<path d="M2 4h20v5H2zM4 9v11h16V9M10 13h4"/>', board: '<path d="M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z"/>', chats: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
@@ -449,13 +450,15 @@ $("new").onclick = () => { go("chats"); if (narrow()) document.body.classList.ad
 // В каком разделе живёт разговор; открытый с доски остаётся на ней.
 const place = t => part === "board" && groups().some(g => g[3].includes(t)) ? part : scriptOf(t) ? "sys"
   : isMain(t.agent) ? "chats" : "agents";
-function start() {  // первый список: доска или разговор из ссылки
+function start() {  // первый список: разговор из ссылки или раздел, где были; новая вкладка — доска
   const t = LIST.threads.find(t => t.id === cur), w = LIST.defaults[t?.agent]?.workspace;
   if (w) setWs(w);
-  if (!cur) home();
+  const was = sessionStorage.getItem("ropen"), pane = dtab;  // go() их сбросит
+  const [space, ...last] = JSON.parse(sessionStorage.getItem("place") || "[]");
+  if (space === ws) [part, chip, fsys] = last;
+  if (!cur) go(part || "board");
   else { part = t ? place(t) : "chats"; if (t) { chip = t.agent; fsys = scriptOf(t); } drawList(); }
-  const was = sessionStorage.getItem("ropen");
-  if (was) wsDrawer(dtab, was === "full");
+  if (was) wsDrawer(pane, was === "full");
 }
 
 function open(id) {  // разговор чужого воркспейса переключает на свой
